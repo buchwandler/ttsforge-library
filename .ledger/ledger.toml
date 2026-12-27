@@ -1,0 +1,18 @@
+schema_version = 3
+
+[project]
+uuid = "05c3c41f-5f73-4f09-8de4-60303e83f51b"
+name = "ttsforge-library"
+
+[ledgers.taskledger.mounts.data]
+storage = "external"
+root = "../ledger"
+
+[ledgers.taskledger.mounts.runtime]
+storage = "user-data"
+
+[ledgers.taskledger.mounts.logs]
+storage = "user-data"
+
+[ledgers.taskledger.mounts.indexes]
+storage = "cache"

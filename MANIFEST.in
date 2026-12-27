@@ -1,0 +1,6 @@
+prune .github
+prune .ledger
+prune tests
+prune dist
+prune build
+global-exclude *.py[cod]

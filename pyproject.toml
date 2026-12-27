@@ -1,0 +1,74 @@
+[build-system]
+requires = ["setuptools>=80", "setuptools-scm>=8"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ttsforge-library"
+dynamic = ["version"]
+description = "Discover free ebooks and create local audiobooks with TTSForge"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+dependencies = [
+    "defusedxml>=0.7,<1",
+    "click>=8,<9",
+    "httpx>=0.27,<1",
+    "platformdirs>=4,<5",
+    "rich>=13,<15",
+    "tomli>=2; python_version < '3.11'",
+    "typer>=0.20,<1",
+]
+
+[project.scripts]
+ttsforge-library = "ttsforge_library.cli:main"
+
+[project.entry-points."ttsforge.addons"]
+library = "ttsforge_library.plugin:register"
+
+[project.optional-dependencies]
+conversion = ["ttsforge>=0.5.4,<0.6"]
+dev = [
+    "build>=1.2,<2",
+    "mypy>=1.13,<2",
+    "pytest>=8,<9",
+    "ruff>=0.9,<1",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ttsforge_library", "ttsforge_library.*"]
+exclude = ["tests*", "docs*"]
+
+[tool.setuptools_scm]
+write_to = "ttsforge_library/_version.py"
+version_scheme = "guess-next-dev"
+local_scheme = "node-and-date"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+warn_unused_configs = true
+warn_return_any = true

@@ -1,0 +1,118 @@
+name: TTSForge Library CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  addon:
+    defaults:
+      run:
+        shell: bash
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install addon development dependencies
+        run: uv sync --python ${{ matrix.python-version }} --extra dev
+      - name: Run fixture-only tests
+        run: uv run --python ${{ matrix.python-version }} pytest -q
+      - name: Lint
+        run: uv run --python ${{ matrix.python-version }} ruff check .
+      - name: Type check
+        run: uv run --python ${{ matrix.python-version }} mypy ttsforge_library
+      - name: Build wheel and source distribution
+        run: uv build
+      - name: Install wheel in an isolated environment and check entry points
+        run: |
+          python - <<'PY'
+          import glob
+          import importlib.metadata
+          import os
+          import pathlib
+          import subprocess
+          import sys
+
+          wheels = glob.glob("dist/*.whl")
+          assert len(wheels) == 1, wheels
+          environment = pathlib.Path(".venv-wheel")
+          subprocess.run([sys.executable, "-m", "venv", str(environment)], check=True)
+          interpreter = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+          subprocess.run([str(interpreter), "-m", "pip", "install", wheels[0]], check=True)
+          check = """
+          import importlib.metadata
+          import importlib.util
+          distribution = importlib.metadata.distribution('ttsforge-library')
+          assert distribution.version and distribution.version != '0+unknown'
+          assert importlib.util.find_spec('ttsforge') is None
+          entries = importlib.metadata.entry_points(group='ttsforge.addons')
+          assert any(entry.name == 'library' for entry in entries)
+          """
+          subprocess.run([str(interpreter), "-c", check], check=True)
+          scripts = environment / ("Scripts" if os.name == "nt" else "bin")
+          executable = scripts / ("ttsforge-library.exe" if os.name == "nt" else "ttsforge-library")
+          subprocess.run([str(executable), "--help"], check=True)
+          PY
+
+  core-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: buchwandler/ttsforge
+          path: ttsforge
+      - uses: actions/checkout@v4
+        with:
+          repository: buchwandler/readio
+          ref: 7cd330f1e4f30025f2895c1de12650c986d0992a
+          path: readio
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install packages against Readio's public API source
+        working-directory: ttsforge
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ../readio
+          python -m pip install -e ".[dev,server]"
+          python -m pip install "pykokoro>=0.10.13,<0.11"
+      - name: Core lint
+        working-directory: ttsforge
+        run: ruff check ttsforge tests
+      - name: Core regression tests
+        working-directory: ttsforge
+        run: pytest -q
+
+  live-provider-smoke:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install addon runtime dependencies
+        run: uv sync
+      - name: Query the public Standard Ebooks new-releases feed
+        run: |
+          config="$RUNNER_TEMP/ttsforge-library-live-smoke.toml"
+          printf '[providers.standardebooks]\nenabled = true\n' > "$config"
+          uv run ttsforge-library --config "$config" sync --provider standardebooks --json
