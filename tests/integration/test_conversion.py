@@ -63,9 +63,9 @@ class FakeCore:
         return output
 
 
-def _fixture(tmp_path: Path) -> tuple[
-    CatalogueDatabase, StorageConfig, str, Path, FakeCore
-]:
+def _fixture(
+    tmp_path: Path,
+) -> tuple[CatalogueDatabase, StorageConfig, str, Path, FakeCore]:
     database = CatalogueDatabase(tmp_path / "catalogue.sqlite3")
     database.migrate()
     root = tmp_path / "library"
@@ -196,6 +196,7 @@ def test_different_voices_get_independent_projects_and_outputs(tmp_path: Path) -
     assert first["output_path"] != second["output_path"]
     assert core.execute_count == 2
 
+
 def test_different_speech_profiles_get_independent_editions(tmp_path: Path) -> None:
     database, storage, acquisition_id, _, core = _fixture(tmp_path)
     service = _service(database, storage, core)
@@ -211,7 +212,6 @@ def test_different_speech_profiles_get_independent_editions(tmp_path: Path) -> N
     assert first["narration_profile_sha256"] != second["narration_profile_sha256"]
     assert core.requests[0].speech_profile == first_profile.resolve()
     assert core.requests[1].speech_profile == second_profile.resolve()
-
 
 
 def test_same_edition_cannot_run_concurrently(tmp_path: Path) -> None:

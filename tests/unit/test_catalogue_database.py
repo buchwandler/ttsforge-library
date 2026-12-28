@@ -73,9 +73,12 @@ def test_database_transaction_rolls_back_on_failure(tmp_path) -> None:
             raise RuntimeError("abort")
 
     with database.connection() as connection:
-        assert connection.execute(
-            "SELECT provider_id FROM providers WHERE provider_id = 'test'"
-        ).fetchone() is None
+        assert (
+            connection.execute(
+                "SELECT provider_id FROM providers WHERE provider_id = 'test'"
+            ).fetchone()
+            is None
+        )
 
 
 def test_failed_migration_rolls_back_schema_and_prior_statements(tmp_path) -> None:
@@ -191,9 +194,12 @@ def test_unlisted_books_keep_local_download_and_edition_records(tmp_path) -> Non
         )
 
     with database.connection() as connection:
-        assert connection.execute(
-            "SELECT in_catalogue FROM books WHERE book_id = 'gutenberg:1342'"
-        ).fetchone()[0] == 0
+        assert (
+            connection.execute(
+                "SELECT in_catalogue FROM books WHERE book_id = 'gutenberg:1342'"
+            ).fetchone()[0]
+            == 0
+        )
         assert connection.execute("SELECT COUNT(*) FROM downloads").fetchone()[0] == 1
         assert connection.execute("SELECT COUNT(*) FROM editions").fetchone()[0] == 1
 
@@ -205,6 +211,9 @@ def test_fts5_is_optional(tmp_path) -> None:
     assert isinstance(available, bool)
     if available:
         with database.connection() as connection:
-            assert connection.execute(
-                "SELECT name FROM sqlite_master WHERE name = 'books_fts'"
-            ).fetchone() is not None
+            assert (
+                connection.execute(
+                    "SELECT name FROM sqlite_master WHERE name = 'books_fts'"
+                ).fetchone()
+                is not None
+            )

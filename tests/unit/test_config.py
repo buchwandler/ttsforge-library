@@ -84,7 +84,7 @@ def test_environment_can_select_the_config_file(
         ("[network]\ntimeout_seconds = 0\n", "timeout_seconds"),
         ("[network]\nmax_download_mib = 0\n", "max_download_mib"),
         ("[network]\nmax_retries = -1\n", "max_retries"),
-        ("[providers.gutenberg]\nenabled = \"yes\"\n", "must be boolean"),
+        ('[providers.gutenberg]\nenabled = "yes"\n', "must be boolean"),
     ],
 )
 def test_invalid_config_is_rejected(
@@ -125,7 +125,6 @@ def test_http_provider_requires_explicit_opt_in(tmp_path: Path) -> None:
     assert settings.providers["local-feed"].allow_http
 
 
-
 def test_invalid_provider_url_raises_config_error(tmp_path: Path) -> None:
     config_path = tmp_path / "config.toml"
     config_path.write_text(
@@ -135,6 +134,7 @@ def test_invalid_provider_url_raises_config_error(tmp_path: Path) -> None:
 
     with pytest.raises(config.ConfigError, match="Invalid provider URL"):
         config.load_config(config_path, environ={})
+
 
 def test_config_rejects_malformed_toml_and_invalid_environment_values(
     tmp_path: Path,

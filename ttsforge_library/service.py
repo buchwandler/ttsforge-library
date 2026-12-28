@@ -26,7 +26,14 @@ from ttsforge_library.providers.gutenberg import GutenbergProvider
 from ttsforge_library.providers.opds import OPDSProvider, OPDSVersion
 from ttsforge_library.providers.standardebooks import StandardEbooksProvider
 from ttsforge_library.search import CatalogueSearch, SearchPage, SearchRequest
-from ttsforge_library.sync import CatalogueSynchronizer, SyncResult, SyncSnapshot
+from ttsforge_library.sync import (
+    CatalogueSyncError,
+    CatalogueSynchronizer,
+    ProgressCallback,
+    SyncProgress,
+    SyncResult,
+    SyncSnapshot,
+)
 
 _PROVIDER_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
 _BUILTIN_NAMES = {
@@ -286,7 +293,13 @@ class LibraryService:
     def remove_provider(self, provider_id: str) -> bool:
         return self.set_provider_enabled(provider_id, False)
 
-    def sync_provider(self, provider_id: str, *, force: bool = False) -> SyncResult:
+    def sync_provider(
+        self,
+        provider_id: str,
+        *,
+        force: bool = False,
+        progress: ProgressCallback | None = None,
+    ) -> SyncResult:
         provider = self.providers.get(provider_id)
         if provider is None:
             raise ValueError(f"Provider {provider_id!r} is not enabled or configured.")
@@ -301,11 +314,20 @@ class LibraryService:
             if row is not None:
                 etag = row["etag"]
                 last_modified = row["last_modified"]
+        if progress:
+            progress(SyncProgress(provider_id, "fetching"))
         try:
-            snapshot = provider.fetch_catalogue(
-                etag=etag, last_modified=last_modified
-            )
+            if isinstance(provider, GutenbergProvider):
+                snapshot = provider.fetch_catalogue(
+                    etag=etag, last_modified=last_modified, progress=progress
+                )
+            else:
+                snapshot = provider.fetch_catalogue(
+                    etag=etag, last_modified=last_modified
+                )
         except ProviderError as exc:
+            if progress:
+                progress(SyncProgress(provider_id, "failed"))
             self.synchronizer.record_failure(
                 provider.provider_id,
                 provider.display_name,
@@ -313,10 +335,19 @@ class LibraryService:
                 safe_diagnostic=exc.safe_diagnostic,
             )
             raise
-        return self.synchronizer.publish(snapshot)
+        try:
+            return self.synchronizer.publish(snapshot, progress=progress)
+        except CatalogueSyncError:
+            if progress:
+                progress(SyncProgress(provider_id, "failed"))
+            raise
 
     def sync_providers(
-        self, provider_id: str | None = None, *, force: bool = False
+        self,
+        provider_id: str | None = None,
+        *,
+        force: bool = False,
+        progress: ProgressCallback | None = None,
     ) -> tuple[SyncResult, ...]:
         selected = (provider_id,) if provider_id is not None else tuple(self.providers)
         if not selected:
@@ -325,7 +356,9 @@ class LibraryService:
         failures: list[ProviderError] = []
         for current_id in selected:
             try:
-                results.append(self.sync_provider(current_id, force=force))
+                results.append(
+                    self.sync_provider(current_id, force=force, progress=progress)
+                )
             except ProviderError as exc:
                 failures.append(exc)
         if failures:
@@ -334,7 +367,6 @@ class LibraryService:
 
     def search(self, request: SearchRequest) -> SearchPage:
         return self.searcher.search(request)
-
 
     def catalogue_status(self) -> CatalogueStatus:
         """Report visible books and provider-sync initialization state."""
@@ -396,9 +428,7 @@ class LibraryService:
                 for item in contributor_rows
             ),
             languages=tuple(
-                LanguageTag(
-                    raw=item["raw_tag"], normalized=item["normalized_tag"]
-                )
+                LanguageTag(raw=item["raw_tag"], normalized=item["normalized_tag"])
                 for item in language_rows
             ),
             subjects=tuple(_json_strings(row["subjects_json"])),

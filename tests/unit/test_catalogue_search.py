@@ -170,6 +170,7 @@ def test_filtering_and_stable_bounded_pagination(tmp_path) -> None:
     assert [hit.title for hit in page.items] == ["Another Book", "Beta Book"]
     assert page.has_more
 
+
 def test_provider_popularity_sort_keeps_unknown_values_last(tmp_path) -> None:
     database = _database(tmp_path)
     _publish(
@@ -191,7 +192,6 @@ def test_provider_popularity_sort_keeps_unknown_values_last(tmp_path) -> None:
         "Unreported",
     ]
     assert [hit.provider_popularity for hit in page.items] == [25.0, 5.0, None]
-
 
 
 def test_like_fallback_escapes_wildcards_and_uses_same_filters(

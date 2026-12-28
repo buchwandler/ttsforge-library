@@ -24,11 +24,11 @@ from ttsforge_library.models import AcquisitionVariant, BookRecord, RightsStatus
 from ttsforge_library.sync import CatalogueSynchronizer, SyncSnapshot
 
 _MIMETYPE = b"application/epub+zip"
-_CONTAINER = b'''<?xml version="1.0" encoding="UTF-8"?>
+_CONTAINER = b"""<?xml version="1.0" encoding="UTF-8"?>
 <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
   <rootfiles><rootfile full-path="OEBPS/content.opf"
     media-type="application/oebps-package+xml"/></rootfiles>
-</container>'''
+</container>"""
 
 
 def _epub_bytes(
@@ -303,11 +303,13 @@ def test_same_origin_redirect_is_followed_and_external_redirect_is_rejected(
         external_book,
         external_acq,
     ) = _fixture(tmp_path / "external")
-    with _manager(
-        external_database, external_storage, external_network, external_client
-    ) as manager:
-        with pytest.raises(DownloadError) as error:
-            manager.download(external_book, external_acq)
+    with (
+        _manager(
+            external_database, external_storage, external_network, external_client
+        ) as manager,
+        pytest.raises(DownloadError) as error,
+    ):
+        manager.download(external_book, external_acq)
     external_client.close()
 
     assert error.value.error_code == "redirect_origin_changed"
@@ -399,6 +401,7 @@ def test_archive_paths_symlinks_drm_and_expansion_are_rejected(tmp_path: Path) -
     for index, (content, expected_code) in enumerate(cases):
         isolated = tmp_path / f"archive-{index}"
         isolated.mkdir()
+
         def handler(request: httpx.Request, body=content) -> httpx.Response:
             return httpx.Response(200, content=body)
 
@@ -500,9 +503,7 @@ def test_managed_path_symlink_is_rejected_before_fetch(tmp_path: Path) -> None:
     storage.ebook_dir.mkdir(parents=True)
     outside = tmp_path / "outside"
     outside.mkdir()
-    (storage.ebook_dir / book.provider_id).symlink_to(
-        outside, target_is_directory=True
-    )
+    (storage.ebook_dir / book.provider_id).symlink_to(outside, target_is_directory=True)
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

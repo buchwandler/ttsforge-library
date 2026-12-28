@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,9 +14,10 @@ from ttsforge_library.models import (
     LanguageTag,
     RightsStatus,
 )
+from ttsforge_library.providers.base import ProviderError
 from ttsforge_library.providers.opds import OPDSVersion
 from ttsforge_library.search import SearchRequest
-from ttsforge_library.service import LibraryService
+from ttsforge_library.service import LibraryService, ProviderSyncFailures
 from ttsforge_library.sync import CatalogueSynchronizer, SyncSnapshot
 
 
@@ -136,6 +138,73 @@ def test_sync_uses_cached_validators_unless_forced(tmp_path: Path) -> None:
     assert provider.closed
 
 
+def test_sync_progress_covers_each_provider_and_publication(tmp_path: Path) -> None:
+    database = CatalogueDatabase(_config(tmp_path).storage.catalogue_path)
+    database.migrate()
+    first = FixtureProvider(_book())
+    second_record = replace(_book(), provider_id="fixture-second")
+    second = FixtureProvider(second_record)
+    second.provider_id = "fixture-second"
+    second.display_name = "Second Provider"
+    events = []
+
+    with LibraryService(
+        _config(tmp_path),
+        database=database,
+        providers={first.provider_id: first, second.provider_id: second},
+    ) as service:
+        results = service.sync_providers(progress=events.append)
+
+    assert [result.provider_id for result in results] == [
+        "fixture-provider",
+        "fixture-second",
+    ]
+    assert [(event.provider_id, event.phase) for event in events] == [
+        ("fixture-provider", "fetching"),
+        ("fixture-provider", "publishing"),
+        ("fixture-provider", "publishing"),
+        ("fixture-provider", "complete"),
+        ("fixture-second", "fetching"),
+        ("fixture-second", "publishing"),
+        ("fixture-second", "publishing"),
+        ("fixture-second", "complete"),
+    ]
+    assert [
+        (event.completed, event.total)
+        for event in events
+        if event.phase == "publishing"
+    ] == [
+        (0, 1),
+        (1, 1),
+        (0, 1),
+        (1, 1),
+    ]
+
+
+def test_sync_progress_reports_provider_failure(tmp_path: Path) -> None:
+    database = CatalogueDatabase(_config(tmp_path).storage.catalogue_path)
+    database.migrate()
+    provider = FixtureProvider(_book())
+
+    def fail_fetch(*, etag=None, last_modified=None):
+        del etag, last_modified
+        raise ProviderError("fixture-provider", "feed_failed", "Feed unavailable.")
+
+    provider.fetch_catalogue = fail_fetch  # type: ignore[method-assign]
+    events = []
+    with (
+        LibraryService(
+            _config(tmp_path),
+            database=database,
+            providers={provider.provider_id: provider},
+        ) as service,
+        pytest.raises(ProviderSyncFailures),
+    ):
+        service.sync_providers(progress=events.append)
+
+    assert [event.phase for event in events] == ["fetching", "failed"]
+
+
 def test_book_for_acquisition_refreshes_missing_provider_variants(
     tmp_path: Path,
 ) -> None:
@@ -219,8 +288,6 @@ def test_custom_loopback_http_requires_opt_in(tmp_path: Path) -> None:
     assert added.allow_http is True
 
 
-
-
 def test_catalogue_status_distinguishes_uninitialized_and_successfully_empty(
     tmp_path: Path,
 ) -> None:
@@ -268,7 +335,6 @@ def test_failed_refresh_keeps_cached_catalogue_ready_and_searchable(
     assert status.initialized is True
     assert status.book_count == 1
     assert [item.book_id for item in page.items] == ["fixture-provider:book-42"]
-
 
 
 def test_builtin_provider_enablement_persists_and_rebuilds_provider(
@@ -326,7 +392,6 @@ def test_provider_enablement_returns_false_for_unknown_provider(tmp_path: Path) 
     config = _config(tmp_path)
     with LibraryService(config, providers={}) as service:
         assert service.set_provider_enabled("missing-provider", True) is False
-
 
 
 def test_removing_provider_retains_cached_catalogue_metadata(tmp_path: Path) -> None:

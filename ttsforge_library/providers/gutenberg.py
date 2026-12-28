@@ -24,7 +24,7 @@ from ttsforge_library.models import (
     sanitize_description,
 )
 from ttsforge_library.providers.base import ProviderError
-from ttsforge_library.sync import SyncSnapshot
+from ttsforge_library.sync import ProgressCallback, SyncProgress, SyncSnapshot
 
 _PROVIDER_ID = "gutenberg"
 _BASE_URL = "https://www.gutenberg.org"
@@ -74,12 +74,15 @@ class GutenbergProvider:
             raise ValueError("user_agent must not be empty.")
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive.")
-        if min(
-            max_catalogue_bytes,
-            max_catalogue_uncompressed_bytes,
-            max_detail_bytes,
-            max_records,
-        ) <= 0:
+        if (
+            min(
+                max_catalogue_bytes,
+                max_catalogue_uncompressed_bytes,
+                max_detail_bytes,
+                max_records,
+            )
+            <= 0
+        ):
             raise ValueError("Provider response limits must be positive.")
         self._user_agent = user_agent
         self._timeout_seconds = timeout_seconds
@@ -105,7 +108,11 @@ class GutenbergProvider:
         self.close()
 
     def fetch_catalogue(
-        self, *, etag: str | None = None, last_modified: str | None = None
+        self,
+        *,
+        etag: str | None = None,
+        last_modified: str | None = None,
+        progress: ProgressCallback | None = None,
     ) -> SyncSnapshot:
         """Download and validate the official compressed CSV snapshot."""
         validators: dict[str, str] = {}
@@ -118,6 +125,7 @@ class GutenbergProvider:
             headers=validators,
             max_bytes=self._max_catalogue_bytes,
             error_code="catalogue_fetch_failed",
+            progress=progress,
         )
         if status == 304:
             return SyncSnapshot(
@@ -132,8 +140,10 @@ class GutenbergProvider:
             )
 
         try:
+            if progress:
+                progress(SyncProgress(self.provider_id, "parsing"))
             raw_csv = self._decompress_catalogue(body)
-            records = self._parse_catalogue(raw_csv)
+            records = self._parse_catalogue(raw_csv, progress=progress)
         except (
             OSError,
             EOFError,
@@ -185,7 +195,9 @@ class GutenbergProvider:
             raise ValueError("Catalogue exceeds the decompressed byte limit.")
         return data
 
-    def _parse_catalogue(self, raw_csv: bytes) -> tuple[BookRecord, ...]:
+    def _parse_catalogue(
+        self, raw_csv: bytes, *, progress: ProgressCallback | None = None
+    ) -> tuple[BookRecord, ...]:
         text = raw_csv.decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(text, newline=""), strict=True)
         if reader.fieldnames is None or not _REQUIRED_CATALOGUE_COLUMNS.issubset(
@@ -193,7 +205,11 @@ class GutenbergProvider:
         ):
             raise ValueError("Catalogue columns do not match the supported schema.")
         records: list[BookRecord] = []
+        row_count = 0
         for row in reader:
+            row_count += 1
+            if progress and row_count % 1000 == 0:
+                progress(SyncProgress(self.provider_id, "parsing", completed=row_count))
             if None in row:
                 raise ValueError("Catalogue row has unexpected extra columns.")
             if (row.get("Type") or "").strip().casefold() != "text":
@@ -233,6 +249,8 @@ class GutenbergProvider:
                     provider_metadata=metadata,
                 )
             )
+        if progress and row_count % 1000:
+            progress(SyncProgress(self.provider_id, "parsing", completed=row_count))
         return tuple(records)
 
     @staticmethod
@@ -442,9 +460,7 @@ class GutenbergProvider:
             return RightsStatus.PUBLIC_DOMAIN, "US"
         if "copyright" in normalized:
             jurisdiction = (
-                "US"
-                if "usa" in normalized or "united states" in normalized
-                else None
+                "US" if "usa" in normalized or "united states" in normalized else None
             )
             return RightsStatus.RESTRICTED, jurisdiction
         return RightsStatus.UNKNOWN, None
@@ -456,6 +472,7 @@ class GutenbergProvider:
         headers: Mapping[str, str],
         max_bytes: int,
         error_code: str,
+        progress: ProgressCallback | None = None,
     ) -> tuple[int, dict[str, str], bytes]:
         request_headers = {
             "User-Agent": self._user_agent,
@@ -492,9 +509,11 @@ class GutenbergProvider:
                         ),
                     )
                 content_length = response_headers.get("content-length")
+                total_bytes: int | None = None
                 if content_length is not None:
                     try:
-                        if int(content_length) > max_bytes:
+                        declared_length = int(content_length)
+                        if declared_length > max_bytes:
                             raise ProviderError(
                                 self.provider_id,
                                 "response_too_large",
@@ -503,12 +522,22 @@ class GutenbergProvider:
                                     "the configured size limit."
                                 ),
                             )
+                        total_bytes = declared_length if declared_length > 0 else None
                     except ValueError as exc:
                         raise ProviderError(
                             self.provider_id,
                             "invalid_content_length",
                             "Project Gutenberg returned an invalid response length.",
                         ) from exc
+                if progress:
+                    progress(
+                        SyncProgress(
+                            self.provider_id,
+                            "downloading",
+                            completed=0,
+                            total=total_bytes,
+                        )
+                    )
                 payload = bytearray()
                 for chunk in response.iter_bytes():
                     if len(payload) + len(chunk) > max_bytes:
@@ -521,6 +550,15 @@ class GutenbergProvider:
                             ),
                         )
                     payload.extend(chunk)
+                    if progress:
+                        progress(
+                            SyncProgress(
+                                self.provider_id,
+                                "downloading",
+                                completed=len(payload),
+                                total=total_bytes,
+                            )
+                        )
                 return response.status_code, response_headers, bytes(payload)
         except ProviderError:
             raise

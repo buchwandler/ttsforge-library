@@ -178,12 +178,8 @@ class DownloadManager:
             ):
                 raise RightsAcknowledgementRequired()
 
-            book_key = hashlib.sha256(
-                book.book_id.encode("utf-8")
-            ).hexdigest()[:24]
-            self._ensure_managed_directory(
-                ebook_root, (book.provider_id, book_key)
-            )
+            book_key = hashlib.sha256(book.book_id.encode("utf-8")).hexdigest()[:24]
+            self._ensure_managed_directory(ebook_root, (book.provider_id, book_key))
 
             temporary_path = self._create_temporary_file(ebook_root)
             try:
@@ -197,9 +193,7 @@ class DownloadManager:
                     variant_id=acquisition.variant_id,
                     source_sha256=source_sha256,
                 ).acquisition_id
-                destination = self._destination_path(
-                    ebook_root, book, source_sha256
-                )
+                destination = self._destination_path(ebook_root, book, source_sha256)
                 now = datetime.now(timezone.utc)
                 acknowledged_at = (
                     now
@@ -432,8 +426,7 @@ class DownloadManager:
                     elif response.status_code != 200:
                         raise DownloadError(
                             "download_http_error",
-                            f"EPUB request failed with HTTP "
-                            f"{response.status_code}.",
+                            f"EPUB request failed with HTTP {response.status_code}.",
                         )
                     else:
                         result = self._write_response(
@@ -518,8 +511,7 @@ class DownloadManager:
         if (
             acquisition.checksum is not None
             and secondary_hash is not None
-            and secondary_hash.hexdigest().casefold()
-            != acquisition.checksum.casefold()
+            and secondary_hash.hexdigest().casefold() != acquisition.checksum.casefold()
         ):
             raise DownloadError(
                 "checksum_mismatch",
@@ -635,7 +627,7 @@ class DownloadManager:
     @staticmethod
     def _validate_zip_entry(entry: zipfile.ZipInfo) -> None:
         name = entry.filename
-        clean_name = name[:-1] if name.endswith("/") else name
+        clean_name = name.removesuffix("/")
         path = PurePosixPath(clean_name)
         if (
             not clean_name
@@ -721,9 +713,7 @@ class DownloadManager:
     def _destination_path(
         self, ebook_root: Path, book: BookRecord, source_sha256: str
     ) -> Path:
-        book_key = hashlib.sha256(
-            book.book_id.encode("utf-8")
-        ).hexdigest()[:24]
+        book_key = hashlib.sha256(book.book_id.encode("utf-8")).hexdigest()[:24]
         parent = self._ensure_managed_directory(
             ebook_root, (book.provider_id, book_key, source_sha256)
         )
@@ -788,9 +778,7 @@ class DownloadManager:
     def _write_json_atomically(path: Path, value: dict[str, object]) -> None:
         temporary_path: Path | None = None
         try:
-            descriptor, name = tempfile.mkstemp(
-                prefix=".provenance-", dir=path.parent
-            )
+            descriptor, name = tempfile.mkstemp(prefix=".provenance-", dir=path.parent)
             temporary_path = Path(name)
             with os.fdopen(descriptor, "w", encoding="utf-8") as output:
                 json.dump(value, output, ensure_ascii=False, sort_keys=True, indent=2)
@@ -874,17 +862,16 @@ class DownloadManager:
             or parsed.username is not None
             or parsed.password is not None
         ):
-            raise DownloadError(
-                "download_url_invalid", "The EPUB URL is invalid."
-            )
+            raise DownloadError("download_url_invalid", "The EPUB URL is invalid.")
         if origin[0] == "https":
             return url
         if origin[0] == "http" and self._allow_local_http:
             hostname = parsed.hostname.casefold()
             try:
-                local = hostname == "localhost" or ipaddress.ip_address(
-                    hostname
-                ).is_loopback
+                local = (
+                    hostname == "localhost"
+                    or ipaddress.ip_address(hostname).is_loopback
+                )
             except ValueError:
                 local = hostname == "localhost"
             if local:

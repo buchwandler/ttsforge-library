@@ -147,13 +147,15 @@ def test_public_feed_requests_are_rate_limited(monkeypatch) -> None:
 
 def test_feed_enforces_response_and_entry_limits() -> None:
     large_client = _client(lambda request: httpx.Response(200, content=FEED))
-    with StandardEbooksProvider(
-        large_client,
-        minimum_request_interval_seconds=0,
-        max_feed_bytes=64,
-    ) as provider:
-        with pytest.raises(ProviderError) as error:
-            provider.fetch_catalogue()
+    with (
+        StandardEbooksProvider(
+            large_client,
+            minimum_request_interval_seconds=0,
+            max_feed_bytes=64,
+        ) as provider,
+        pytest.raises(ProviderError) as error,
+    ):
+        provider.fetch_catalogue()
     large_client.close()
     assert error.value.error_code == "response_too_large"
 
@@ -167,9 +169,7 @@ def test_feed_enforces_response_and_entry_limits() -> None:
     entries_client.close()
 
     entry = (
-        b"<entry>"
-        + FEED.split(b"<entry>", 1)[1].split(b"</entry>", 1)[0]
-        + b"</entry>"
+        b"<entry>" + FEED.split(b"<entry>", 1)[1].split(b"</entry>", 1)[0] + b"</entry>"
     )
     second_entry = entry.replace(
         b"j-j-connington/nemesis-at-raynham-parva", b"other/another"
@@ -178,13 +178,15 @@ def test_feed_enforces_response_and_entry_limits() -> None:
     overflow_client = _client(
         lambda request: httpx.Response(200, content=overflow_feed)
     )
-    with StandardEbooksProvider(
-        overflow_client,
-        minimum_request_interval_seconds=0,
-        max_entries=1,
-    ) as provider:
-        with pytest.raises(ProviderError, match="invalid public feed"):
-            provider.fetch_catalogue()
+    with (
+        StandardEbooksProvider(
+            overflow_client,
+            minimum_request_interval_seconds=0,
+            max_entries=1,
+        ) as provider,
+        pytest.raises(ProviderError, match="invalid public feed"),
+    ):
+        provider.fetch_catalogue()
     overflow_client.close()
 
 
@@ -199,11 +201,13 @@ def test_provider_does_not_follow_external_redirects_or_accept_xml_entities() ->
         )
 
     redirect_client = _client(redirect_handler)
-    with StandardEbooksProvider(
-        redirect_client, minimum_request_interval_seconds=0
-    ) as provider:
-        with pytest.raises(ProviderError) as redirect_error:
-            provider.fetch_catalogue()
+    with (
+        StandardEbooksProvider(
+            redirect_client, minimum_request_interval_seconds=0
+        ) as provider,
+        pytest.raises(ProviderError) as redirect_error,
+    ):
+        provider.fetch_catalogue()
     redirect_client.close()
     assert redirect_error.value.error_code == "catalogue_fetch_failed"
     assert len(requests) == 1
@@ -211,14 +215,16 @@ def test_provider_does_not_follow_external_redirects_or_accept_xml_entities() ->
     entity_xml = (
         b'<!DOCTYPE feed [<!ENTITY title "Unsafe">]>'
         b'<feed xmlns="http://www.w3.org/2005/Atom">'
-        b'<entry><id>https://standardebooks.org/ebooks/author/book</id>'
-        b'<title>&title;</title></entry></feed>'
+        b"<entry><id>https://standardebooks.org/ebooks/author/book</id>"
+        b"<title>&title;</title></entry></feed>"
     )
     entity_client = _client(lambda request: httpx.Response(200, content=entity_xml))
-    with StandardEbooksProvider(
-        entity_client, minimum_request_interval_seconds=0
-    ) as provider:
-        with pytest.raises(ProviderError) as entity_error:
-            provider.fetch_catalogue()
+    with (
+        StandardEbooksProvider(
+            entity_client, minimum_request_interval_seconds=0
+        ) as provider,
+        pytest.raises(ProviderError) as entity_error,
+    ):
+        provider.fetch_catalogue()
     entity_client.close()
     assert entity_error.value.error_code == "catalogue_invalid"

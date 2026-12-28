@@ -12,6 +12,15 @@ from urllib.parse import urlsplit, urlunsplit
 
 import typer
 from click.exceptions import Abort
+from rich.console import Console
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+    TimeElapsedColumn,
+)
 
 from ttsforge_library.downloads import (
     DownloadError,
@@ -27,7 +36,7 @@ from ttsforge_library.service import (
     ProviderStatus,
     ProviderSyncFailures,
 )
-from ttsforge_library.sync import SyncResult
+from ttsforge_library.sync import SyncProgress, SyncResult
 
 app = typer.Typer(
     add_completion=False,
@@ -85,6 +94,7 @@ def root(
         else:
             typer.echo(ctx.get_help())
 
+
 def _is_interactive() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
@@ -95,9 +105,7 @@ def _new_service(
     return LibraryService.from_config(config_path, ebook_dir=output_dir)
 
 
-def _open_service(
-    ctx: typer.Context, output_dir: Path | None = None
-) -> LibraryService:
+def _open_service(ctx: typer.Context, output_dir: Path | None = None) -> LibraryService:
     root_context = ctx.find_root()
     root_object = root_context.obj or {}
     config_path = root_object.get("config_path")
@@ -257,9 +265,10 @@ def _render_page(page: SearchPage) -> None:
     for index, hit in enumerate(page.items, start=1):
         authors = ", ".join(sanitize_description(name) for name in hit.authors)
         authors = authors or "Unknown author"
-        languages = ", ".join(
-            sanitize_description(language) for language in hit.languages
-        ) or "Unknown language"
+        languages = (
+            ", ".join(sanitize_description(language) for language in hit.languages)
+            or "Unknown language"
+        )
         title = sanitize_description(hit.title)
         book_id = sanitize_description(hit.book_id)
         typer.echo(f"{index}. {title} by {authors}")
@@ -268,9 +277,7 @@ def _render_page(page: SearchPage) -> None:
             f"rights: {hit.rights_status.value}"
         )
         if hit.provider_popularity is not None:
-            typer.echo(
-                f"   Provider-reported popularity: {hit.provider_popularity:g}"
-            )
+            typer.echo(f"   Provider-reported popularity: {hit.provider_popularity:g}")
     start = page.offset + 1 if page.items else 0
     end = page.offset + len(page.items)
     typer.echo(f"Showing {start}-{end} of {page.total}.")
@@ -279,12 +286,16 @@ def _render_page(page: SearchPage) -> None:
 
 
 def _render_book(book: BookRecord) -> None:
-    authors = ", ".join(
-        sanitize_description(item.name) for item in book.contributors
-    ) or "Unknown author"
-    languages = ", ".join(
-        sanitize_description(item.normalized or item.raw) for item in book.languages
-    ) or "Unknown language"
+    authors = (
+        ", ".join(sanitize_description(item.name) for item in book.contributors)
+        or "Unknown author"
+    )
+    languages = (
+        ", ".join(
+            sanitize_description(item.normalized or item.raw) for item in book.languages
+        )
+        or "Unknown language"
+    )
     typer.echo(
         f"{sanitize_description(book.title)} ({sanitize_description(book.book_id)})"
     )
@@ -301,9 +312,7 @@ def _render_book(book: BookRecord) -> None:
     if book.source_url:
         typer.echo(f"Source: {_safe_url(book.source_url)}")
     if book.provider_popularity is not None:
-        typer.echo(
-            f"Provider-reported popularity: {book.provider_popularity:g}"
-        )
+        typer.echo(f"Provider-reported popularity: {book.provider_popularity:g}")
     if book.acquisitions:
         typer.echo("Acquisitions:")
         for item in book.acquisitions:
@@ -313,6 +322,7 @@ def _render_book(book: BookRecord) -> None:
             )
     else:
         typer.echo("Acquisitions: not yet resolved")
+
 
 def _render_rows(rows: tuple[dict[str, object], ...], empty: str) -> None:
     if not rows:
@@ -338,7 +348,11 @@ def sync(
     """Refresh one or all configured provider catalogues."""
     try:
         with _open_service(ctx) as service:
-            results = service.sync_providers(provider_id, force=force)
+            results = (
+                service.sync_providers(provider_id, force=force)
+                if json_output
+                else _sync_with_progress(service, provider_id, force=force)
+            )
     except ProviderSyncFailures as exc:
         if json_output:
             _emit_json(
@@ -666,9 +680,7 @@ def providers_add(
     ctx: typer.Context,
     url: Annotated[str, typer.Argument(help="Public OPDS feed URL.")],
     provider_id: Annotated[str | None, typer.Option("--id")] = None,
-    version_value: Annotated[
-        Literal["1.2", "2.0"], typer.Option("--version")
-    ] = "2.0",
+    version_value: Annotated[Literal["1.2", "2.0"], typer.Option("--version")] = "2.0",
     display_name: Annotated[str | None, typer.Option("--name")] = None,
     allow_http: Annotated[bool, typer.Option("--allow-http")] = False,
     json_output: Annotated[bool, typer.Option("--json")] = False,
@@ -768,18 +780,85 @@ def _render_sync_results(results: tuple[SyncResult, ...]) -> None:
         )
 
 
+def _sync_progress_label(event: SyncProgress) -> str:
+    details = {
+        "fetching": "Contacting provider",
+        "downloading": "Downloading catalogue",
+        "parsing": "Parsing catalogue",
+        "publishing": "Importing metadata",
+        "complete": "Catalogue sync complete",
+        "unchanged": "Catalogue unchanged",
+        "failed": "Sync failed",
+    }
+    label = details.get(event.phase, event.phase.capitalize())
+    if event.phase == "downloading" and event.completed is not None:
+        label += f" ({event.completed:,} bytes)"
+    elif event.phase == "parsing" and event.completed is not None:
+        label += f" ({event.completed:,} rows)"
+    elif event.phase == "publishing" and event.completed is not None:
+        label += f" ({event.completed:,} records)"
+    return f"{event.provider_id}: {label}"
+
+
+def _sync_with_progress(
+    service: LibraryService,
+    provider_id: str | None = None,
+    *,
+    force: bool = False,
+    console: Console | None = None,
+) -> tuple[SyncResult, ...]:
+    progress_console = console or Console(stderr=True)
+    if not progress_console.is_terminal:
+        return service.sync_providers(provider_id, force=force)
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TimeElapsedColumn(),
+        console=progress_console,
+        transient=False,
+    ) as display:
+        task_id = display.add_task("Waiting for provider...", total=None)
+        last_phase: str | None = None
+
+        def report(event: SyncProgress) -> None:
+            nonlocal last_phase
+            label = _sync_progress_label(event)
+            if event.phase in {"complete", "unchanged", "failed"}:
+                display.update(task_id, description=label)
+                last_phase = event.phase
+                return
+            if event.phase != last_phase:
+                display.reset(
+                    task_id,
+                    start=False,
+                    total=event.total,
+                    completed=event.completed or 0,
+                    description=label,
+                )
+            else:
+                display.update(
+                    task_id,
+                    completed=event.completed or 0,
+                    description=label,
+                )
+            last_phase = event.phase
+
+        return service.sync_providers(provider_id, force=force, progress=report)
+
+
 def _run_interactive_sync(
     ctx: typer.Context, provider_id: str | None = None, *, force: bool = False
 ) -> bool:
     try:
         with _open_service(ctx) as service:
-            results = service.sync_providers(provider_id, force=force)
+            results = _sync_with_progress(service, provider_id, force=force)
     except ProviderSyncFailures as exc:
         _render_sync_results(exc.results)
         for failure in exc.failures:
-            typer.echo(
-                f"{failure.provider_id}: {failure.safe_diagnostic}", err=True
-            )
+            typer.echo(f"{failure.provider_id}: {failure.safe_diagnostic}", err=True)
         typer.echo(
             f"Sync incomplete: {len(exc.failures)} provider(s) failed.", err=True
         )
@@ -841,10 +920,14 @@ def _interactive_sync_menu(ctx: typer.Context) -> None:
                 if provider_id is not None:
                     _run_interactive_sync(ctx, provider_id)
             elif choice == "3":
-                force_scope = typer.prompt(
-                    "Force all enabled (1), selected provider (2), or back (b)",
-                    default="1",
-                ).strip().casefold()
+                force_scope = (
+                    typer.prompt(
+                        "Force all enabled (1), selected provider (2), or back (b)",
+                        default="1",
+                    )
+                    .strip()
+                    .casefold()
+                )
                 if force_scope == "b":
                     continue
                 if force_scope == "1":
@@ -1229,8 +1312,7 @@ def _interactive_search(ctx: typer.Context, *, browse: bool) -> None:
                 )
                 return
             if not typer.confirm(
-                "Local catalogue metadata is unavailable. "
-                "Sync enabled providers now?",
+                "Local catalogue metadata is unavailable. Sync enabled providers now?",
                 default=False,
             ):
                 typer.echo(
@@ -1255,10 +1337,14 @@ def _interactive_search(ctx: typer.Context, *, browse: bool) -> None:
                 return
             if not page.items:
                 return
-            choice = typer.prompt(
-                "Enter a displayed number, n for next page, or b to return",
-                default="b",
-            ).strip().casefold()
+            choice = (
+                typer.prompt(
+                    "Enter a displayed number, n for next page, or b to return",
+                    default="b",
+                )
+                .strip()
+                .casefold()
+            )
             if choice == "b":
                 return
             if choice == "n":
@@ -1299,6 +1385,7 @@ def _interactive_search(ctx: typer.Context, *, browse: bool) -> None:
         return
     except (ProviderError, ValueError) as exc:
         typer.echo(str(exc), err=True)
+
 
 def _interactive_download(ctx: typer.Context, book_id: str) -> None:
     try:

@@ -142,9 +142,7 @@ class StandardEbooksProvider:
         records = tuple(self._parse_entry(entry, publisher) for entry in entries)
         return records
 
-    def _parse_entry(
-        self, entry: ElementTree.Element, publisher: str
-    ) -> BookRecord:
+    def _parse_entry(self, entry: ElementTree.Element, publisher: str) -> BookRecord:
         entry_url = self._official_url(self._text(entry.find("atom:id", _NSMAP)))
         path = urlsplit(entry_url).path
         parts = path.strip("/").split("/")
@@ -256,9 +254,7 @@ class StandardEbooksProvider:
             return RightsStatus.OPEN_LICENSE, None
         if "copyright" in normalized:
             jurisdiction = (
-                "US"
-                if "united states" in normalized or "usa" in normalized
-                else None
+                "US" if "united states" in normalized or "usa" in normalized else None
             )
             return RightsStatus.RESTRICTED, jurisdiction
         return RightsStatus.UNKNOWN, None

@@ -283,9 +283,12 @@ class CatalogueDatabase:
     def ensure_fts5(self) -> bool:
         try:
             with self.transaction(immediate=True) as connection:
-                existed = connection.execute(
-                    "SELECT 1 FROM sqlite_master WHERE name = 'books_fts'"
-                ).fetchone() is not None
+                existed = (
+                    connection.execute(
+                        "SELECT 1 FROM sqlite_master WHERE name = 'books_fts'"
+                    ).fetchone()
+                    is not None
+                )
                 connection.execute(
                     """CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
                         book_id UNINDEXED,

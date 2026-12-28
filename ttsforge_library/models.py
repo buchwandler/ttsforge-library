@@ -80,7 +80,6 @@ class AcquisitionVariant:
             if value is not None and type(value) is not bool:
                 raise ValueError(f"Acquisition {name} must be boolean or unknown.")
 
-
     @property
     def convertible(self) -> bool:
         return self.is_free is True and self.drm_free is True

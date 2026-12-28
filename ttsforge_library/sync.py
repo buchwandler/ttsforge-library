@@ -7,6 +7,7 @@ import json
 import re
 import sqlite3
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -98,6 +99,17 @@ class SyncResult:
     books_unlisted: int
 
 
+@dataclass(frozen=True, slots=True)
+class SyncProgress:
+    provider_id: str
+    phase: str
+    completed: int | None = None
+    total: int | None = None
+
+
+ProgressCallback = Callable[[SyncProgress], None]
+
+
 class CatalogueSyncError(RuntimeError):
     """Raised when a validated provider snapshot cannot be published."""
 
@@ -106,8 +118,23 @@ class CatalogueSynchronizer:
     def __init__(self, database: CatalogueDatabase) -> None:
         self.database = database
 
-    def publish(self, snapshot: SyncSnapshot) -> SyncResult:
+    def publish(
+        self,
+        snapshot: SyncSnapshot,
+        *,
+        progress: ProgressCallback | None = None,
+    ) -> SyncResult:
         fts_available = self.database.ensure_fts5()
+        record_count = len(snapshot.records)
+        if progress:
+            progress(
+                SyncProgress(
+                    snapshot.provider_id,
+                    "publishing",
+                    completed=0 if record_count else None,
+                    total=record_count if record_count else None,
+                )
+            )
         try:
             with self.database.transaction(immediate=True) as connection:
                 finished_at = _timestamp(snapshot.finished_at)
@@ -121,7 +148,7 @@ class CatalogueSynchronizer:
                         snapshot.sync_id,
                         snapshot.provider_id,
                         _timestamp(snapshot.started_at),
-                        len(snapshot.records),
+                        record_count,
                         snapshot.etag,
                         snapshot.last_modified,
                     ),
@@ -140,10 +167,19 @@ class CatalogueSynchronizer:
                            )""",
                         (snapshot.provider_id,),
                     )
-                for record in snapshot.records:
+                for position, record in enumerate(snapshot.records, start=1):
                     self._upsert_book(
                         connection, record, snapshot.finished_at, fts_available
                     )
+                    if progress:
+                        progress(
+                            SyncProgress(
+                                snapshot.provider_id,
+                                "publishing",
+                                completed=position,
+                                total=record_count,
+                            )
+                        )
                 connection.execute(
                     """UPDATE sync_runs
                        SET status = ?, finished_at = ?, records_published = ?
@@ -151,16 +187,16 @@ class CatalogueSynchronizer:
                     (
                         snapshot.status,
                         finished_at,
-                        len(snapshot.records),
+                        record_count,
                         snapshot.sync_id,
                     ),
                 )
-                return SyncResult(
+                result = SyncResult(
                     sync_id=snapshot.sync_id,
                     provider_id=snapshot.provider_id,
                     status=snapshot.status,
-                    records_seen=len(snapshot.records),
-                    records_published=len(snapshot.records),
+                    records_seen=record_count,
+                    records_published=record_count,
                     books_unlisted=books_unlisted,
                 )
         except sqlite3.Error as exc:
@@ -177,6 +213,14 @@ class CatalogueSynchronizer:
             raise CatalogueSyncError(
                 "Catalogue publication failed; the prior snapshot was retained."
             ) from exc
+        if progress:
+            progress(
+                SyncProgress(
+                    snapshot.provider_id,
+                    "unchanged" if snapshot.not_modified else "complete",
+                )
+            )
+        return result
 
     def record_failure(
         self,

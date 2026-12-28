@@ -7,7 +7,7 @@ from ttsforge_library.models import RightsStatus
 from ttsforge_library.providers.base import ProviderError
 from ttsforge_library.providers.opds import OPDSProvider, OPDSVersion
 
-ATOM_FEED = b'''<?xml version="1.0" encoding="utf-8"?>
+ATOM_FEED = b"""<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom"
       xmlns:dc="http://purl.org/dc/terms/"
       xmlns:opds="http://opds-spec.org/2010/catalog">
@@ -41,7 +41,7 @@ ATOM_FEED = b'''<?xml version="1.0" encoding="utf-8"?>
           type="application/atom+xml;profile=opds-catalog;kind=navigation"
           href="nav/history.xml"/>
   </entry>
-</feed>'''
+</feed>"""
 
 
 def _client(handler):
@@ -133,7 +133,7 @@ def test_opds12_search_expands_opensearch_template_and_follows_pages() -> None:
                 200,
                 content=first_search.replace(
                     b"<title>Example catalog</title>",
-                    b'<title>Search results</title>'
+                    b"<title>Search results</title>"
                     b'<link rel="next" href="/page2.xml"/>',
                 ),
             )
@@ -246,7 +246,9 @@ def test_opds20_search_and_publication_links_are_bounded_and_same_origin() -> No
         cached_record = provider.get_book("urn:example:json:1")
     client.close()
 
-    assert root_page.navigation[0].url == "https://catalog.example/categories/fiction.json"
+    assert (
+        root_page.navigation[0].url == "https://catalog.example/categories/fiction.json"
+    )
     assert requests[2].url.params["query"] == "fantasy and history"
     assert [record.external_id for record in result.records] == [
         "urn:example:json:1",
@@ -291,7 +293,7 @@ def test_opds_search_page_limit_is_reported_as_truncated() -> None:
                 200,
                 content=ATOM_FEED.replace(
                     b"<title>Example catalog</title>",
-                    b'<title>Search results</title>'
+                    b"<title>Search results</title>"
                     b'<link rel="next" href="/page2.xml"/>',
                 ),
             )
@@ -323,13 +325,15 @@ def test_opds_pagination_loop_is_rejected() -> None:
 @pytest.mark.parametrize("version", [OPDSVersion.V1_2, OPDSVersion.V2_0])
 def test_opds_response_size_is_limited(version: OPDSVersion) -> None:
     client = _client(lambda request: httpx.Response(200, content=b"x" * 100))
-    with _provider(
-        client,
-        version,
-        max_response_bytes=32,
-    ) as provider:
-        with pytest.raises(ProviderError, match="size limit") as error:
-            provider.browse()
+    with (
+        _provider(
+            client,
+            version,
+            max_response_bytes=32,
+        ) as provider,
+        pytest.raises(ProviderError, match="size limit") as error,
+    ):
+        provider.browse()
     client.close()
     assert error.value.error_code == "response_too_large"
 
@@ -381,8 +385,8 @@ def test_local_http_requires_explicit_loopback_opt_in() -> None:
 
 
 def test_opds12_rejects_entity_expansion() -> None:
-    unsafe_xml = b'''<!DOCTYPE feed [<!ENTITY x "expanded">]>
-    <feed xmlns="http://www.w3.org/2005/Atom"><title>&x;</title></feed>'''
+    unsafe_xml = b"""<!DOCTYPE feed [<!ENTITY x "expanded">]>
+    <feed xmlns="http://www.w3.org/2005/Atom"><title>&x;</title></feed>"""
     client = _client(lambda request: httpx.Response(200, content=unsafe_xml))
     with _provider(client, OPDSVersion.V1_2) as provider:
         with pytest.raises(ProviderError, match="invalid catalog page") as error:

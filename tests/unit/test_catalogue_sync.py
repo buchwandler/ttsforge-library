@@ -201,14 +201,20 @@ def test_not_modified_response_does_not_replace_catalogue(tmp_path) -> None:
         sync_id="sync-304",
     )
 
-    result = synchronizer.publish(not_modified)
+    events = []
+    result = synchronizer.publish(not_modified, progress=events.append)
 
     assert result.status == "success"
+    assert events[0].phase == "publishing"
+    assert events[-1].phase == "unchanged"
     with database.connection() as connection:
         assert connection.execute("SELECT COUNT(*) FROM books").fetchone()[0] == 1
-        assert connection.execute(
-            "SELECT status FROM sync_runs WHERE sync_id = 'sync-304'"
-        ).fetchone()[0] == "success"
+        assert (
+            connection.execute(
+                "SELECT status FROM sync_runs WHERE sync_id = 'sync-304'"
+            ).fetchone()[0]
+            == "success"
+        )
         provider = connection.execute(
             "SELECT etag, last_modified FROM providers WHERE provider_id = 'gutenberg'"
         ).fetchone()
@@ -238,3 +244,60 @@ def test_variant_key_is_provider_qualified_and_deterministic() -> None:
     assert first == same
     assert first != other
     assert first.startswith("variant-")
+
+
+def test_publication_progress_finishes_only_after_commit(tmp_path) -> None:
+    database = _database(tmp_path)
+    events = []
+    visible_book_counts = []
+
+    def report(event) -> None:
+        events.append((event.phase, event.completed, event.total))
+        if event.phase == "complete":
+            with database.connection() as connection:
+                visible_book_counts.append(
+                    connection.execute("SELECT COUNT(*) FROM books").fetchone()[0]
+                )
+
+    result = CatalogueSynchronizer(database).publish(
+        _snapshot(
+            (_book("1", "One"), _book("2", "Two")),
+            complete=True,
+            sync_id="sync-progress",
+        ),
+        progress=report,
+    )
+
+    assert result.records_published == 2
+    assert events == [
+        ("publishing", 0, 2),
+        ("publishing", 1, 2),
+        ("publishing", 2, 2),
+        ("complete", None, None),
+    ]
+    assert visible_book_counts == [2]
+
+
+def test_cancelled_publication_rolls_back_without_completion(tmp_path) -> None:
+    database = _database(tmp_path)
+    events = []
+
+    def cancel_after_first_record(event) -> None:
+        events.append(event.phase)
+        if event.phase == "publishing" and event.completed == 1:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        CatalogueSynchronizer(database).publish(
+            _snapshot(
+                (_book("1", "One"), _book("2", "Two")),
+                complete=True,
+                sync_id="sync-cancelled",
+            ),
+            progress=cancel_after_first_record,
+        )
+
+    with database.connection() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM books").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0] == 0
+    assert "complete" not in events

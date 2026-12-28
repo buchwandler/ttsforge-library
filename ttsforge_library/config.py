@@ -187,9 +187,7 @@ def _path_value(value: object, key: str) -> Path:
     return Path(value).expanduser()
 
 
-def _positive_number(
-    data: Mapping[str, Any], key: str, default: int | float
-) -> float:
+def _positive_number(data: Mapping[str, Any], key: str, default: float) -> float:
     value = data.get(key, default)
     if (
         isinstance(value, bool)

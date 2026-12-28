@@ -140,11 +140,13 @@ def test_catalogue_rejects_invalid_schema_and_size_overflow() -> None:
             200, content=gzip.compress(CATALOGUE_CSV.encode())
         )
     )
-    with GutenbergProvider(
-        large_client, max_catalogue_uncompressed_bytes=32
-    ) as provider:
-        with pytest.raises(ProviderError, match="invalid catalogue"):
-            provider.fetch_catalogue()
+    with (
+        GutenbergProvider(
+            large_client, max_catalogue_uncompressed_bytes=32
+        ) as provider,
+        pytest.raises(ProviderError, match="invalid catalogue"),
+    ):
+        provider.fetch_catalogue()
     large_client.close()
 
 
@@ -174,6 +176,7 @@ def test_catalogue_rejects_truncated_gzip_and_record_overflow() -> None:
         with pytest.raises(ProviderError, match="invalid catalogue"):
             provider.fetch_catalogue()
     overflow_client.close()
+
 
 def test_catalogue_rejects_oversized_compressed_response() -> None:
     client = _client(
@@ -230,10 +233,10 @@ def test_detail_rejects_non_numeric_id_and_invalid_xml() -> None:
             provider.get_book("1342")
     client.close()
     assert error.value.error_code == "book_detail_invalid"
+
+
 def test_detail_enforces_response_limit_and_rejects_xml_entities() -> None:
-    oversized_client = _client(
-        lambda request: httpx.Response(200, content=RDF_RECORD)
-    )
+    oversized_client = _client(lambda request: httpx.Response(200, content=RDF_RECORD))
     with GutenbergProvider(oversized_client, max_detail_bytes=64) as provider:
         with pytest.raises(ProviderError) as size_error:
             provider.get_book("1342")
@@ -246,18 +249,14 @@ def test_detail_enforces_response_limit_and_rejects_xml_entities() -> None:
         b'xmlns:dcterms="http://purl.org/dc/terms/" '
         b'xmlns:pgterms="http://www.gutenberg.org/2009/pgterms/">'
         b'<pgterms:ebook rdf:about="https://www.gutenberg.org/ebooks/1342">'
-        b'<dcterms:title>&title;</dcterms:title></pgterms:ebook></rdf:RDF>'
+        b"<dcterms:title>&title;</dcterms:title></pgterms:ebook></rdf:RDF>"
     )
-    entity_client = _client(
-        lambda request: httpx.Response(200, content=entity_xml)
-    )
+    entity_client = _client(lambda request: httpx.Response(200, content=entity_xml))
     with GutenbergProvider(entity_client) as provider:
         with pytest.raises(ProviderError) as xml_error:
             provider.get_book("1342")
     entity_client.close()
     assert xml_error.value.error_code == "book_detail_invalid"
-
-
 
 
 def test_provider_does_not_follow_external_redirects() -> None:
@@ -278,3 +277,45 @@ def test_provider_does_not_follow_external_redirects() -> None:
 
     assert len(seen) == 1
     assert error.value.error_code == "catalogue_fetch_failed"
+
+
+def test_catalogue_progress_reports_download_bytes_and_parse_activity() -> None:
+    body = gzip.compress(CATALOGUE_CSV.encode())
+    client = _client(
+        lambda request: httpx.Response(
+            200,
+            headers={"Content-Length": str(len(body))},
+            content=body,
+        )
+    )
+    events = []
+    with GutenbergProvider(client) as provider:
+        snapshot = provider.fetch_catalogue(progress=events.append)
+    client.close()
+
+    download_events = [event for event in events if event.phase == "downloading"]
+    assert download_events[0].completed == 0
+    assert download_events[0].total == len(body)
+    assert download_events[-1].completed == len(body)
+    assert download_events[-1].total == len(body)
+    parse_events = [event for event in events if event.phase == "parsing"]
+    assert parse_events[0].completed is None
+    assert parse_events[-1].completed == 2
+    assert parse_events[-1].total is None
+    assert len(snapshot.records) == 1
+
+    def without_length(request: httpx.Request) -> httpx.Response:
+        response = httpx.Response(200, content=body)
+        del response.headers["content-length"]
+        return response
+
+    unknown_client = _client(without_length)
+    unknown_events = []
+    with GutenbergProvider(unknown_client) as provider:
+        provider.fetch_catalogue(progress=unknown_events.append)
+    unknown_client.close()
+    unknown_downloads = [
+        event for event in unknown_events if event.phase == "downloading"
+    ]
+    assert unknown_downloads[0].total is None
+    assert unknown_downloads[-1].completed == len(body)

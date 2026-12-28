@@ -129,6 +129,7 @@ def _edition_lock(lock_root: Path, edition_id: str) -> Iterator[None]:
     with lock_path.open("a+b") as lock_file:
         if os.name == "nt":
             import msvcrt
+
             msvcrt_api = cast(Any, msvcrt)
 
             lock_file.seek(0)
@@ -272,7 +273,6 @@ class AudiobookConversionService:
             if not profile_path.is_file():
                 raise ConversionError("The speech profile file was not found.")
             profile_hash = _digest(profile_path)
-
 
         core_version = self._core_version or _installed_core_version()
         acquisition = AcquisitionIdentity(

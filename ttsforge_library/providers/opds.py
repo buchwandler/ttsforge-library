@@ -409,9 +409,9 @@ class OPDSProvider:
         description = self._text(entry.find("atom:summary", _ATOM_NAMESPACES))
         if not description:
             description = self._text(entry.find("atom:content", _ATOM_NAMESPACES))
-        rights_statement = self._text(
-            entry.find("atom:rights", _ATOM_NAMESPACES)
-        ) or None
+        rights_statement = (
+            self._text(entry.find("atom:rights", _ATOM_NAMESPACES)) or None
+        )
         rights_status, jurisdiction = self._classify_rights(rights_statement)
         acquisitions: list[AcquisitionVariant] = []
         cover_url: str | None = None
@@ -420,18 +420,28 @@ class OPDSProvider:
             relation = link.get("rel", "")
             media_type = self._media_type(link.get("type", ""))
             href = link.get("href", "")
-            if relation == "alternate" and href and media_type in {
-                "text/html",
-                "application/xhtml+xml",
-                "application/atom+xml",
-            }:
+            if (
+                relation == "alternate"
+                and href
+                and media_type
+                in {
+                    "text/html",
+                    "application/xhtml+xml",
+                    "application/atom+xml",
+                }
+            ):
                 alternate = self._try_resolve_url(href, page_url)
                 if alternate:
                     source_url = alternate
-            if relation in {
-                "http://opds-spec.org/image",
-                "http://opds-spec.org/image/thumbnail",
-            } and href and cover_url is None:
+            if (
+                relation
+                in {
+                    "http://opds-spec.org/image",
+                    "http://opds-spec.org/image/thumbnail",
+                }
+                and href
+                and cover_url is None
+            ):
                 cover_url = self._try_resolve_url(href, page_url)
             if (
                 relation == _OPEN_ACCESS_REL
@@ -796,9 +806,10 @@ class OPDSProvider:
         if is_local_http:
             hostname = parsed.hostname.casefold()
             try:
-                is_local_http = hostname == "localhost" or ipaddress.ip_address(
-                    hostname
-                ).is_loopback
+                is_local_http = (
+                    hostname == "localhost"
+                    or ipaddress.ip_address(hostname).is_loopback
+                )
             except ValueError:
                 is_local_http = hostname == "localhost"
         if is_local_http:
@@ -866,9 +877,7 @@ class OPDSProvider:
             return RightsStatus.OPEN_LICENSE, None
         if "copyright" in normalized:
             jurisdiction = (
-                "US"
-                if "united states" in normalized or "usa" in normalized
-                else None
+                "US" if "united states" in normalized or "usa" in normalized else None
             )
             return RightsStatus.RESTRICTED, jurisdiction
         return RightsStatus.UNKNOWN, None

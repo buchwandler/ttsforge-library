@@ -40,9 +40,7 @@ class SearchRequest:
                 raise ValueError("language must be a valid BCP 47 tag.")
             object.__setattr__(self, "language", normalized)
         if self.sort_by not in {"relevance", "title", "popularity"}:
-            raise ValueError(
-                "sort_by must be 'relevance', 'title', or 'popularity'."
-            )
+            raise ValueError("sort_by must be 'relevance', 'title', or 'popularity'.")
         if type(self.limit) is not int or not 1 <= self.limit <= _MAX_PAGE_SIZE:
             raise ValueError(f"limit must be between 1 and {_MAX_PAGE_SIZE}.")
         if type(self.offset) is not int or not 0 <= self.offset <= _MAX_OFFSET:
@@ -131,7 +129,8 @@ class CatalogueSearch:
             connection.execute(
                 """SELECT COUNT(*)
                    FROM books_fts JOIN books AS b ON b.book_id = books_fts.book_id
-                   WHERE """ + where_clause,
+                   WHERE """
+                + where_clause,
                 parameters,
             ).fetchone()[0]
         )

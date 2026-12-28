@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError
+from io import StringIO
 from pathlib import Path
 
 try:
@@ -12,6 +13,7 @@ except ModuleNotFoundError:
 
 import pytest
 from click.exceptions import Abort
+from rich.console import Console
 from typer.testing import CliRunner
 
 from ttsforge_library import cli
@@ -32,7 +34,7 @@ from ttsforge_library.service import (
     ProviderStatus,
     ProviderSyncFailures,
 )
-from ttsforge_library.sync import SyncResult
+from ttsforge_library.sync import SyncProgress, SyncResult
 
 ROOT = Path(__file__).resolve().parents[2]
 _NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
@@ -116,7 +118,6 @@ class FakeService:
     def __exit__(self, *_: object) -> None:
         return None
 
-
     def catalogue_status(self) -> CatalogueStatus:
         return CatalogueStatus(
             initialized=self.catalogue_initialized,
@@ -188,6 +189,7 @@ class FakeService:
             {"book_id": self.book.book_id, "status": "complete"},
             *self.converted_editions,
         )
+
     def convert_download(
         self, acquisition_id: str, **options: object
     ) -> dict[str, object]:
@@ -265,6 +267,7 @@ class FakeService:
             return False
         self.provider_enabled = False
         return True
+
     def settings(self) -> dict[str, object]:
         return {
             "schema_version": 1,
@@ -312,13 +315,10 @@ def test_standalone_cli_reports_source_checkout_version_explicitly(
 
 
 def test_packaging_declares_standalone_and_core_addon_entry_points() -> None:
-    config = tomllib.loads(
-        (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    )
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
     assert (
-        config["project"]["scripts"]["ttsforge-library"]
-        == "ttsforge_library.cli:main"
+        config["project"]["scripts"]["ttsforge-library"] == "ttsforge_library.cli:main"
     )
     assert (
         config["project"]["entry-points"]["ttsforge.addons"]["library"]
@@ -433,9 +433,7 @@ def test_show_json_includes_downloads_editions_and_redacts_url_queries(
     service = FakeService()
     _install_service(monkeypatch, service)
 
-    result = CliRunner().invoke(
-        cli.app, ["show", "fixture-provider:book-42", "--json"]
-    )
+    result = CliRunner().invoke(cli.app, ["show", "fixture-provider:book-42", "--json"])
 
     assert result.exit_code == 0
     payload = json.loads(result.stdout)
@@ -465,8 +463,7 @@ def test_download_requires_acknowledgement_without_prompting_on_non_tty(
     assert result.exit_code == 3
     assert result.stdout == ""
     assert (
-        json.loads(result.stderr)["error"]["code"]
-        == "rights_acknowledgement_required"
+        json.loads(result.stderr)["error"]["code"] == "rights_acknowledgement_required"
     )
     assert service.download_calls == []
 
@@ -495,9 +492,7 @@ def test_download_json_accepts_explicit_acknowledgement_and_output_dir(
     assert payload["source_sha256"] == "a" * 64
     assert payload["downloaded_at"] == _NOW.isoformat()
     assert service.output_dirs == [output_dir]
-    assert service.download_calls == [
-        ("fixture-provider:book-42", "epub-main", True)
-    ]
+    assert service.download_calls == [("fixture-provider:book-42", "epub-main", True)]
 
 
 def test_download_requires_variant_when_multiple_choices_are_present(
@@ -522,9 +517,7 @@ def test_download_requires_variant_when_multiple_choices_are_present(
     )
     _install_service(monkeypatch, service)
 
-    result = CliRunner().invoke(
-        cli.app, ["download", service.book.book_id, "--json"]
-    )
+    result = CliRunner().invoke(cli.app, ["download", service.book.book_id, "--json"])
 
     assert result.exit_code == 2
     assert json.loads(result.stderr)["error"]["code"] == "invalid_request"
@@ -552,6 +545,7 @@ def test_books_audiobooks_providers_and_settings_commands(
     )
     assert "token" not in providers_result.stdout
     assert json.loads(settings_result.stdout)["schema_version"] == 1
+
 
 def test_convert_command_passes_options_and_emits_json(
     monkeypatch: pytest.MonkeyPatch,
@@ -598,7 +592,6 @@ def test_convert_command_passes_options_and_emits_json(
             "pause_timing": "engaging",
         }
     ]
-
 
 
 def test_provider_add_and_remove_are_prompt_free_and_json(
@@ -653,7 +646,6 @@ def test_text_output_strips_terminal_controls_from_provider_metadata(
     assert "\x1b" not in result.stdout
 
 
-
 def test_first_run_search_and_browse_sync_once_then_retry_original_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -666,8 +658,7 @@ def test_first_run_search_and_browse_sync_once_then_retry_original_request(
     result = CliRunner().invoke(
         cli.app,
         [],
-        input="2\nriver\nfixture-provider\n"
-        "y\nb\n8\n",
+        input="2\nriver\nfixture-provider\ny\nb\n8\n",
     )
 
     assert result.exit_code == 0
@@ -677,8 +668,6 @@ def test_first_run_search_and_browse_sync_once_then_retry_original_request(
     assert all(
         request.provider_id == "fixture-provider" for request in service.search_requests
     )
-
-
 
 
 def test_first_run_browse_retries_with_provider_filter(
@@ -693,8 +682,7 @@ def test_first_run_browse_retries_with_provider_filter(
     result = CliRunner().invoke(
         cli.app,
         [],
-        input="3\nfixture-provider\n"
-        "y\nb\n8\n",
+        input="3\nfixture-provider\ny\nb\n8\n",
     )
 
     assert result.exit_code == 0
@@ -705,6 +693,7 @@ def test_first_run_browse_retries_with_provider_filter(
         request.provider_id == "fixture-provider" for request in service.search_requests
     )
     assert all(request.sort_by == "title" for request in service.search_requests)
+
 
 def test_first_run_decline_does_not_sync_or_retry(
     monkeypatch: pytest.MonkeyPatch,
@@ -816,8 +805,6 @@ def test_successful_empty_first_sync_reports_empty_without_retry_loop(
     )
 
 
-
-
 def test_first_run_failed_sync_reports_failure_and_returns_safely(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -871,7 +858,6 @@ def test_sync_menu_enter_defaults_to_back(
     assert "TTSForge Library" in result.output
 
 
-
 def test_root_menu_routes_sync_and_back_without_syncing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -910,9 +896,7 @@ def test_interactive_sync_selected_provider_passes_exact_id(
     service = FakeService()
     _install_service(monkeypatch, service)
 
-    result = CliRunner().invoke(
-        cli.app, [], input="1\n2\nfixture-provider\n\n5\n8\n"
-    )
+    result = CliRunner().invoke(cli.app, [], input="1\n2\nfixture-provider\n\n5\n8\n")
 
     assert result.exit_code == 0
     assert service.sync_calls == [("fixture-provider", False)]
@@ -1012,7 +996,6 @@ def test_interactive_sync_reports_partial_failure_and_returns_to_menu(
     assert "5 Back" in result.output
 
 
-
 def test_interactive_sync_status_reports_unknown_timestamp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1059,7 +1042,6 @@ def test_interactive_sync_reports_total_failure_without_false_success(
     assert "Sync incomplete" in result.output
     assert "Sync complete." not in result.output
     assert "5 Back" in result.output
-
 
 
 def test_interactive_provider_menu_adds_opds_and_returns_to_root(
@@ -1138,7 +1120,6 @@ def test_interactive_provider_removal_is_confirmed_and_retains_local_files(
     assert "downloaded books, and audiobooks were retained." in result.output
 
 
-
 def test_interactive_provider_menu_enables_disabled_provider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1164,9 +1145,7 @@ def test_interactive_provider_menu_syncs_selected_provider(
     service = FakeService()
     _install_service(monkeypatch, service)
 
-    result = CliRunner().invoke(
-        cli.app, [], input="6\n4\nfixture-provider\n\n6\n8\n"
-    )
+    result = CliRunner().invoke(cli.app, [], input="6\n4\nfixture-provider\n\n6\n8\n")
 
     assert result.exit_code == 0
     assert service.sync_calls == [("fixture-provider", False)]
@@ -1190,14 +1169,11 @@ def test_interactive_builtin_provider_cannot_be_removed(
     service.provider_statuses = lambda: (builtin,)  # type: ignore[method-assign]
     _install_service(monkeypatch, service)
 
-    result = CliRunner().invoke(
-        cli.app, [], input="6\n5\ngutenberg\n\n6\n8\n"
-    )
+    result = CliRunner().invoke(cli.app, [], input="6\n5\ngutenberg\n\n6\n8\n")
 
     assert result.exit_code == 0
     assert service.remove_calls == []
     assert "Built-in providers cannot be removed" in result.output
-
 
 
 def test_interactive_provider_removal_decline_does_not_mutate(
@@ -1215,7 +1191,6 @@ def test_interactive_provider_removal_decline_does_not_mutate(
     assert service.remove_calls == []
     assert service.provider_enabled is True
     assert "Provider removal cancelled." in result.output
-
 
 
 def test_interactive_downloaded_book_converts_and_refreshes_audiobooks(
@@ -1273,8 +1248,6 @@ def test_interactive_conversion_reports_missing_optional_dependency(
     assert service.downloaded_books()[0]["local_path"] == "/tmp/ebooks/source.epub"
 
 
-
-
 def test_interactive_conversion_reports_incompatible_core_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1300,6 +1273,7 @@ def test_interactive_conversion_reports_incompatible_core_version(
     assert result.exit_code == 0
     assert "ttsforge>=0.5.4,<0.6" in result.output
     assert "missing supported conversion API" in result.output
+
 
 def test_interactive_conversion_failure_does_not_report_success_or_remove_source(
     monkeypatch: pytest.MonkeyPatch,
@@ -1367,3 +1341,30 @@ def test_interactive_downloaded_books_can_cancel_before_conversion(
 
     assert result.exit_code == 0
     assert service.convert_calls == []
+
+
+def test_sync_progress_renders_terminal_status_and_elapsed_time() -> None:
+    class ProgressService:
+        def sync_providers(self, provider_id=None, *, force=False, progress=None):
+            assert provider_id is None
+            assert force is False
+            assert progress is not None
+            progress(SyncProgress("gutenberg", "fetching"))
+            progress(SyncProgress("gutenberg", "downloading", 0, 100))
+            progress(SyncProgress("gutenberg", "downloading", 100, 100))
+            progress(SyncProgress("gutenberg", "publishing", 0, 2))
+            progress(SyncProgress("gutenberg", "publishing", 2, 2))
+            progress(SyncProgress("gutenberg", "complete"))
+            return ()
+
+    output = StringIO()
+    console = Console(file=output, force_terminal=True, width=100, color_system=None)
+    results = cli._sync_with_progress(ProgressService(), console=console)
+
+    assert results == ()
+    assert "gutenberg: Catalogue sync complete" in output.getvalue()
+    assert "2/2" in output.getvalue()
+    assert "0:00:00" in output.getvalue()
+    assert "gutenberg: Parsing catalogue (1,000 rows)" == cli._sync_progress_label(
+        SyncProgress("gutenberg", "parsing", 1000)
+    )
