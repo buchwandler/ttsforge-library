@@ -26,12 +26,22 @@ uv tool install ttsforge --with ttsforge-library
 
 Installing TTSForge and the addon in separate isolated tool environments does not make the addon's entry point visible to the core CLI. The standalone command remains available without TTSForge. The conversion extra is lazy: importing or using catalogue features does not initialize an engine or model.
 
+
+The library addon independently declares TTSForge addon API version 1. Its optional conversion dependency is `ttsforge>=0.5.4,<0.6`. A host API mismatch is rejected by TTSForge rather than being hidden by the addon.
+
 For an existing virtual environment, install with `uv pip install 'ttsforge-library[conversion]'` or `pip install 'ttsforge-library[conversion]'`. To work from this checkout, run `uv sync --extra dev --extra conversion`, then prefix commands with `uv run`.
 
 ## First run and catalogue lifecycle
 
-Synchronize metadata explicitly. Gutenberg is enabled by default; Standard Ebooks is disabled until enabled in the configuration file.
-When invoked without a subcommand in an interactive terminal, the standalone command and the integrated command open the keyboard-operated Search, Browse, Downloaded books, Audiobooks, Providers, Settings, and Exit menu. In non-TTY use, the command prints help and never prompts.
+Synchronize metadata explicitly. Gutenberg is enabled by default; Standard Ebooks is disabled by default; enable it from Providers or in the configuration file.
+
+When invoked without a subcommand in an interactive terminal, the standalone command and the integrated command open the same keyboard-operated root menu: Sync catalogue, Search, Browse, Downloaded books, Audiobooks, Providers, Settings, and Exit. In non-TTY use, the command prints help and never prompts.
+
+Choose Sync catalogue to open its submenu. It can synchronize all enabled providers, synchronize one selected provider, force synchronization for all enabled providers or one provider, or show per-provider sync status. Force synchronization asks for confirmation and defaults to No. Synchronization is explicit. Startup never performs network access automatically. The root-menu sequence to sync all enabled providers and exit is `1`, then `1`, then `5` to return, then `8` to exit.
+
+On an interactive Search or Browse request, the library checks local catalogue readiness. If no catalogue has been initialized and providers are enabled, it asks before the first sync. Declining leaves the catalogue and network untouched. An ordinary zero-result query against an initialized catalogue does not trigger a sync. If no provider is enabled, use Providers to enable one first.
+
+The Providers submenu lists status, adds public OPDS 1.2 or 2.0 feeds, enables or disables providers, synchronizes a selected provider, and removes configured providers. Removal disables the provider and retains metadata, downloads, and audiobook records. Provider state can also be inspected with `providers list`.
 
 ```console
 ttsforge-library sync
@@ -78,6 +88,9 @@ ttsforge-library convert ACQUISITION_ID \
 ```
 
 `--speech-profile`, `--chapters`, `--bitrate`, and `--pause-timing` are optional. The conversion extra must be installed. TTSForge owns setup validation, preflight, rendering, export verification, and cleanup. The addon records an edition as complete only after the core conversion API returns successfully and the expected non-empty output can be hashed. It uses TTSForge's `final` retention policy, so intermediate audio cleanup is delegated to the core after verified export. The source EPUB is preserved.
+
+
+From the interactive root menu, choose Downloaded books and a displayed book number to start conversion. The flow shows the source EPUB and configured audiobook directory, then prompts for language, engine, target, and voice. Optional speech-profile, chapters, bitrate, and pause-timing values remain unset, matching the scriptable command defaults. If a recorded output file already exists for that download, conversion requires confirmation, with the default set to No. On success, the actual output path is printed and persisted audiobook records are refreshed. A failed or cancelled conversion preserves the source EPUB.
 Routine tests use a fake core boundary and do not render audio. A real conversion requires a locally available TTSForge engine and model and is not implied by fixture-test success.
 
 A canonical request identity includes the source hash, core version, language, engine, target/model, voice, speech-profile hash, chapter selection, and audio settings. A different voice or speech profile gets a separate TTSForge project and output without downloading the EPUB again. Repeating the same request reuses the same project and can resume after failure or cancellation. A second process cannot run the same edition concurrently; distinct editions have separate locks.

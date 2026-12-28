@@ -216,5 +216,135 @@ def test_custom_loopback_http_requires_opt_in(tmp_path: Path) -> None:
             version=OPDSVersion.V2_0,
             allow_http=True,
         )
-
     assert added.allow_http is True
+
+
+
+
+def test_catalogue_status_distinguishes_uninitialized_and_successfully_empty(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path)
+    database = CatalogueDatabase(config.storage.catalogue_path)
+    with LibraryService(config, database=database, providers={}) as service:
+        initial = service.catalogue_status()
+    assert initial.initialized is False
+    assert initial.book_count == 0
+
+    CatalogueSynchronizer(database).publish(
+        SyncSnapshot(
+            provider_id="fixture-provider",
+            display_name="Fixture Provider",
+            records=(),
+            is_complete=True,
+        )
+    )
+
+    with LibraryService(config, database=database, providers={}) as service:
+        empty_success = service.catalogue_status()
+    assert empty_success.initialized is True
+    assert empty_success.book_count == 0
+
+
+def test_failed_refresh_keeps_cached_catalogue_ready_and_searchable(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path)
+    database = CatalogueDatabase(config.storage.catalogue_path)
+    provider = FixtureProvider(_book())
+    with LibraryService(
+        config, database=database, providers={provider.provider_id: provider}
+    ) as service:
+        service.sync_provider(provider.provider_id)
+        service.synchronizer.record_failure(
+            provider.provider_id,
+            provider.display_name,
+            error_code="network_failed",
+            safe_diagnostic="Feed unavailable.",
+        )
+        status = service.catalogue_status()
+        page = service.search(SearchRequest(query="service"))
+
+    assert status.initialized is True
+    assert status.book_count == 1
+    assert [item.book_id for item in page.items] == ["fixture-provider:book-42"]
+
+
+
+def test_builtin_provider_enablement_persists_and_rebuilds_provider(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path)
+    database = CatalogueDatabase(config.storage.catalogue_path)
+    with LibraryService(config, database=database, providers={}) as service:
+        assert service.set_provider_enabled("gutenberg", False) is True
+        disabled = next(
+            status
+            for status in service.provider_statuses()
+            if status.provider_id == "gutenberg"
+        )
+        assert disabled.enabled is False
+        assert "gutenberg" not in service.providers
+
+        assert service.set_provider_enabled("gutenberg", True) is True
+        enabled = next(
+            status
+            for status in service.provider_statuses()
+            if status.provider_id == "gutenberg"
+        )
+        assert enabled.enabled is True
+        assert "gutenberg" in service.providers
+
+
+def test_opds_provider_can_be_disabled_and_enabled_without_removing_metadata(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path)
+    database = CatalogueDatabase(config.storage.catalogue_path)
+    with LibraryService(config, database=database, providers={}) as service:
+        added = service.add_opds_provider(
+            "https://catalog.example/opds.json",
+            provider_id="example-opds",
+            version=OPDSVersion.V2_0,
+        )
+        assert service.set_provider_enabled(added.provider_id, False) is True
+        assert "example-opds" not in service.providers
+
+        assert service.set_provider_enabled(added.provider_id, True) is True
+        enabled = next(
+            status
+            for status in service.provider_statuses()
+            if status.provider_id == "example-opds"
+        )
+        assert enabled.enabled is True
+        assert "example-opds" in service.providers
+        assert service.remove_provider(added.provider_id) is True
+        assert service.set_provider_enabled(added.provider_id, True) is True
+
+
+def test_provider_enablement_returns_false_for_unknown_provider(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    with LibraryService(config, providers={}) as service:
+        assert service.set_provider_enabled("missing-provider", True) is False
+
+
+
+def test_removing_provider_retains_cached_catalogue_metadata(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    database = CatalogueDatabase(config.storage.catalogue_path)
+    provider = FixtureProvider(_book())
+    with LibraryService(
+        config, database=database, providers={provider.provider_id: provider}
+    ) as service:
+        service.sync_provider(provider.provider_id)
+        assert service.remove_provider(provider.provider_id) is True
+        restored = service.get_book("fixture-provider:book-42")
+        page = service.search(SearchRequest(query="service"))
+        statuses = service.provider_statuses()
+
+    assert restored.title == "Service Book"
+    assert [item.book_id for item in page.items] == ["fixture-provider:book-42"]
+    provider_status = next(
+        item for item in statuses if item.provider_id == provider.provider_id
+    )
+    assert provider_status.enabled is False

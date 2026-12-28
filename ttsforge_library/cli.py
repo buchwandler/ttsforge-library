@@ -27,6 +27,7 @@ from ttsforge_library.service import (
     ProviderStatus,
     ProviderSyncFailures,
 )
+from ttsforge_library.sync import SyncResult
 
 app = typer.Typer(
     add_completion=False,
@@ -357,11 +358,7 @@ def sync(
     if json_output:
         _emit_json({"results": [asdict(result) for result in results]})
         return
-    for result in results:
-        typer.echo(
-            f"{result.provider_id}: {result.status}, "
-            f"{result.records_published} records published"
-        )
+    _render_sync_results(results)
 
 
 @app.command()
@@ -747,58 +744,457 @@ def settings(
             typer.echo(f"  {provider['provider_id']}: enabled={provider['enabled']}")
 
 
+def _render_provider_status(status: ProviderStatus) -> None:
+    enabled = "enabled" if status.enabled else "disabled"
+    typer.echo(
+        f"{status.provider_id}: {sanitize_description(status.display_name)} "
+        f"({enabled}, sync={status.sync_status})"
+    )
+    if status.last_synced_at is not None:
+        typer.echo(
+            f"  Last successful sync: {sanitize_description(status.last_synced_at)}"
+        )
+    else:
+        typer.echo("  Last successful sync: unknown")
+
+
+def _render_sync_results(results: tuple[SyncResult, ...]) -> None:
+    if not results:
+        typer.echo("No providers completed synchronization.")
+    for result in results:
+        typer.echo(
+            f"{result.provider_id}: {result.status}, "
+            f"{result.records_published} records published"
+        )
+
+
+def _run_interactive_sync(
+    ctx: typer.Context, provider_id: str | None = None, *, force: bool = False
+) -> bool:
+    try:
+        with _open_service(ctx) as service:
+            results = service.sync_providers(provider_id, force=force)
+    except ProviderSyncFailures as exc:
+        _render_sync_results(exc.results)
+        for failure in exc.failures:
+            typer.echo(
+                f"{failure.provider_id}: {failure.safe_diagnostic}", err=True
+            )
+        typer.echo(
+            f"Sync incomplete: {len(exc.failures)} provider(s) failed.", err=True
+        )
+        return False
+    except (ProviderError, ValueError) as exc:
+        typer.echo(f"Sync failed: {exc}", err=True)
+        return False
+    _render_sync_results(results)
+    typer.echo("Sync complete.")
+    return True
+
+
+def _interactive_provider_selection(ctx: typer.Context) -> str | None:
+    with _open_service(ctx) as service:
+        statuses = service.provider_statuses()
+    if not statuses:
+        typer.echo("No providers are configured.")
+        return None
+    typer.echo("Providers:")
+    for index, status in enumerate(statuses, start=1):
+        enabled = "enabled" if status.enabled else "disabled"
+        typer.echo(
+            f"{index}. {status.provider_id}: "
+            f"{sanitize_description(status.display_name)} ({enabled})"
+        )
+    choice = typer.prompt("Provider number or ID (blank to cancel)", default="").strip()
+    if not choice:
+        return None
+    if choice.isdecimal():
+        index = int(choice) - 1
+        if 0 <= index < len(statuses):
+            return statuses[index].provider_id
+    for status in statuses:
+        if choice == status.provider_id:
+            return status.provider_id
+    typer.echo("Choose a displayed provider number or ID.", err=True)
+    return None
+
+
+def _interactive_sync_menu(ctx: typer.Context) -> None:
+    choices = (
+        "1 Sync all enabled providers",
+        "2 Sync selected provider",
+        "3 Force sync",
+        "4 Show sync status",
+        "5 Back",
+    )
+    while True:
+        typer.echo("Sync catalogue")
+        typer.echo("\n".join(choices))
+        try:
+            choice = typer.prompt("Choose an option", default="5").strip()
+            if choice in {"5", "b", "back"}:
+                return
+            if choice == "1":
+                _run_interactive_sync(ctx)
+            elif choice == "2":
+                provider_id = _interactive_provider_selection(ctx)
+                if provider_id is not None:
+                    _run_interactive_sync(ctx, provider_id)
+            elif choice == "3":
+                force_scope = typer.prompt(
+                    "Force all enabled (1), selected provider (2), or back (b)",
+                    default="1",
+                ).strip().casefold()
+                if force_scope == "b":
+                    continue
+                if force_scope == "1":
+                    provider_id = None
+                elif force_scope == "2":
+                    provider_id = _interactive_provider_selection(ctx)
+                    if provider_id is None:
+                        continue
+                else:
+                    typer.echo("Choose 1, 2, or b.", err=True)
+                    continue
+                if typer.confirm(
+                    "Force sync may bypass provider freshness checks. Continue?",
+                    default=False,
+                ):
+                    _run_interactive_sync(ctx, provider_id, force=True)
+                else:
+                    typer.echo("Force sync cancelled.")
+            elif choice == "4":
+                with _open_service(ctx) as service:
+                    statuses = service.provider_statuses()
+                if not statuses:
+                    typer.echo("No providers are configured.")
+                for status in statuses:
+                    _render_provider_status(status)
+            else:
+                typer.echo("Choose a displayed number.", err=True)
+        except (Abort, EOFError, KeyboardInterrupt):
+            typer.echo("Cancelled.")
+            return
+        try:
+            typer.prompt("Press Enter to return to sync menu", default="")
+        except (Abort, EOFError, KeyboardInterrupt):
+            return
+
+
+def _interactive_show_providers(ctx: typer.Context) -> None:
+    with _open_service(ctx) as service:
+        statuses = service.provider_statuses()
+    if not statuses:
+        typer.echo("No providers are configured.")
+        return
+    for status in statuses:
+        _render_provider_status(status)
+
+
+def _interactive_selected_provider_status(
+    ctx: typer.Context, provider_id: str
+) -> ProviderStatus | None:
+    with _open_service(ctx) as service:
+        return next(
+            (
+                status
+                for status in service.provider_statuses()
+                if status.provider_id == provider_id
+            ),
+            None,
+        )
+
+
+def _interactive_add_opds_provider(ctx: typer.Context) -> None:
+    try:
+        url = typer.prompt("Public OPDS feed URL").strip()
+        if not url:
+            typer.echo("Provider addition cancelled.")
+            return
+        version_value = OPDSVersion(
+            typer.prompt("OPDS version (1.2 or 2.0)", default="2.0").strip()
+        )
+        provider_id = typer.prompt(
+            "Provider ID (blank for automatic)", default=""
+        ).strip()
+        display_name = typer.prompt("Display name (blank for ID)", default="").strip()
+        allow_http = False
+        if urlsplit(url).scheme.casefold() == "http":
+            allow_http = typer.confirm(
+                "Allow HTTP for this loopback feed?", default=False
+            )
+        with _open_service(ctx) as service:
+            status = service.add_opds_provider(
+                url,
+                provider_id=provider_id or None,
+                display_name=display_name or None,
+                version=version_value,
+                allow_http=allow_http,
+            )
+        typer.echo(f"Added {status.provider_id} ({status.version}).")
+        _interactive_show_providers(ctx)
+    except (Abort, EOFError, KeyboardInterrupt):
+        typer.echo("Provider addition cancelled.")
+    except (ProviderError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+
+
+def _interactive_toggle_provider(ctx: typer.Context) -> None:
+    provider_id = _interactive_provider_selection(ctx)
+    if provider_id is None:
+        return
+    status = _interactive_selected_provider_status(ctx, provider_id)
+    if status is None:
+        typer.echo(f"Provider {provider_id!r} is not registered.", err=True)
+        return
+    enabled = not status.enabled
+    action = "Enable" if enabled else "Disable"
+    if not typer.confirm(
+        f"{action} {sanitize_description(status.display_name)}?", default=False
+    ):
+        typer.echo("Provider change cancelled.")
+        return
+    with _open_service(ctx) as service:
+        changed = service.set_provider_enabled(provider_id, enabled)
+    if not changed:
+        typer.echo(f"Provider {provider_id!r} is not registered.", err=True)
+        return
+    typer.echo(f"{action}d provider {provider_id}.")
+    _interactive_show_providers(ctx)
+
+
+def _interactive_remove_provider(ctx: typer.Context) -> None:
+    provider_id = _interactive_provider_selection(ctx)
+    if provider_id is None:
+        return
+    status = _interactive_selected_provider_status(ctx, provider_id)
+    if status is None:
+        typer.echo(f"Provider {provider_id!r} is not registered.", err=True)
+        return
+    if status.kind == "builtin":
+        typer.echo("Built-in providers cannot be removed; disable them instead.")
+        return
+    if not typer.confirm(
+        "Removal disables this provider and retains catalogue metadata, "
+        "downloaded books, and audiobooks. Continue?",
+        default=False,
+    ):
+        typer.echo("Provider removal cancelled.")
+        return
+    with _open_service(ctx) as service:
+        removed = service.remove_provider(provider_id)
+    if not removed:
+        typer.echo(f"Provider {provider_id!r} is not registered.", err=True)
+        return
+    typer.echo(
+        f"Disabled provider {provider_id}. Catalogue metadata, "
+        "downloaded books, and audiobooks were retained."
+    )
+    _interactive_show_providers(ctx)
+
+
+def _interactive_provider_menu(ctx: typer.Context) -> None:
+    choices = (
+        "1 List providers and sync status",
+        "2 Add OPDS provider",
+        "3 Enable / disable provider",
+        "4 Sync provider",
+        "5 Remove provider",
+        "6 Back",
+    )
+    while True:
+        typer.echo("Providers")
+        typer.echo("\n".join(choices))
+        try:
+            choice = typer.prompt("Choose an option", default="6").strip()
+            if choice in {"6", "b", "back"}:
+                return
+            if choice == "1":
+                _interactive_show_providers(ctx)
+            elif choice == "2":
+                _interactive_add_opds_provider(ctx)
+            elif choice == "3":
+                _interactive_toggle_provider(ctx)
+            elif choice == "4":
+                provider_id = _interactive_provider_selection(ctx)
+                if provider_id is not None:
+                    _run_interactive_sync(ctx, provider_id)
+            elif choice == "5":
+                _interactive_remove_provider(ctx)
+            else:
+                typer.echo("Choose a displayed number.", err=True)
+        except (Abort, EOFError, KeyboardInterrupt):
+            typer.echo("Cancelled.")
+            return
+        except (ProviderError, ValueError) as exc:
+            typer.echo(str(exc), err=True)
+        try:
+            typer.prompt("Press Enter to return to provider menu", default="")
+        except (Abort, EOFError, KeyboardInterrupt):
+            return
+
+
+def _interactive_downloaded_books(ctx: typer.Context) -> None:
+    try:
+        with _open_service(ctx) as service:
+            books = service.downloaded_books()
+        if not books:
+            typer.echo("No locally downloaded books.")
+            return
+        typer.echo("Downloaded books:")
+        for index, book in enumerate(books, start=1):
+            typer.echo(
+                f"{index}. {sanitize_description(str(book['title']))} "
+                f"({sanitize_description(str(book['book_id']))})"
+            )
+        choice = typer.prompt("Book number, or 0 to return", default="0").strip()
+        if choice in {"0", "b", "back"}:
+            return
+        try:
+            index = int(choice) - 1
+        except ValueError:
+            typer.echo("Choose a displayed book number.", err=True)
+            return
+        if not 0 <= index < len(books):
+            typer.echo("Selection is outside the displayed books.", err=True)
+            return
+        _interactive_convert_download(ctx, books[index])
+    except (Abort, EOFError, KeyboardInterrupt):
+        return
+    except (ProviderError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+
+
+def _interactive_convert_download(
+    ctx: typer.Context, download: dict[str, object]
+) -> None:
+    from ttsforge_library.conversion import ConversionError
+
+    acquisition_id = str(download["acquisition_id"])
+    source_path = str(download["local_path"])
+    try:
+        with _open_service(ctx) as service:
+            settings = service.settings()
+            existing_editions = [
+                edition
+                for edition in service.audiobooks()
+                if edition.get("acquisition_id") == acquisition_id
+                and isinstance(edition.get("output_path"), str)
+                and Path(str(edition["output_path"])).is_file()
+            ]
+        storage = settings["storage"]
+        output_dir = (
+            storage["audiobook_dir"] if isinstance(storage, dict) else "unknown"
+        )
+        typer.echo(f"Source: {sanitize_description(source_path)}")
+        typer.echo(f"Output directory: {sanitize_description(str(output_dir))}")
+        language = typer.prompt("Narration language").strip()
+        engine_id = typer.prompt("TTSForge engine ID").strip()
+        target_id = typer.prompt("TTSForge target/model ID").strip()
+        voice_id = typer.prompt("TTSForge voice ID").strip()
+        if not all((language, engine_id, target_id, voice_id)):
+            typer.echo("Language, engine, target, and voice are required.", err=True)
+            return
+        typer.echo(
+            f"Settings: language={language}, engine={engine_id}, "
+            f"target={target_id}, voice={voice_id}"
+        )
+        for edition in existing_editions:
+            typer.echo(f"Existing output: {edition['output_path']}")
+        if existing_editions and not typer.confirm(
+            "An output already exists. Reuse or replace this request?", default=False
+        ):
+            typer.echo(
+                "Conversion cancelled. Existing output and source were preserved."
+            )
+            return
+        with _open_service(ctx) as service:
+            record = service.convert_download(
+                acquisition_id,
+                language=language,
+                engine_id=engine_id,
+                target_id=target_id,
+                voice_id=voice_id,
+            )
+    except (Abort, EOFError, KeyboardInterrupt):
+        typer.echo("Conversion cancelled. The source book was preserved.")
+        return
+    except ConversionError as exc:
+        if isinstance(exc.__cause__, (ImportError, AttributeError)):
+            typer.echo(
+                "This TTSForge version is incompatible. Install "
+                "ttsforge-library[conversion] with ttsforge>=0.5.4,<0.6. "
+                f"Details: {exc.__cause__}",
+                err=True,
+            )
+        else:
+            typer.echo(f"Conversion failed: {exc}", err=True)
+        return
+    except (OSError, ProviderError, ValueError) as exc:
+        typer.echo(f"Conversion failed: {exc}", err=True)
+        return
+    typer.echo(f"Audiobook edition {record['provisional_request_id']}")
+    typer.echo(f"Status: {record['status']}")
+    typer.echo(f"Output: {record['output_path']}")
+    with _open_service(ctx) as service:
+        editions = tuple(
+            edition
+            for edition in service.audiobooks()
+            if edition.get("acquisition_id") == acquisition_id
+        )
+    _render_rows(editions, "No audiobook editions are recorded for this book.")
+
+
 def _interactive_menu(ctx: typer.Context) -> None:
     choices = (
-        "1 Search",
-        "2 Browse",
-        "3 Downloaded books",
-        "4 Audiobooks",
-        "5 Providers",
-        "6 Settings",
-        "7 Exit",
+        "1 Sync catalogue",
+        "2 Search",
+        "3 Browse",
+        "4 Downloaded books",
+        "5 Audiobooks",
+        "6 Providers",
+        "7 Settings",
+        "8 Exit",
     )
     while True:
         typer.echo("TTSForge Library")
         typer.echo("\n".join(choices))
         try:
-            choice = typer.prompt("Choose an option", default="7").strip()
-        except (Abort, EOFError):
+            choice = typer.prompt("Choose an option", default="8").strip()
+        except (Abort, EOFError, KeyboardInterrupt):
             typer.echo("Cancelled.")
             return
-        if choice in {"7", "q", "quit", "exit"}:
+        if choice in {"8", "q", "quit", "exit"}:
             return
-        if choice in {"1", "2"}:
-            _interactive_search(ctx, browse=choice == "2")
+        if choice == "1":
+            _interactive_sync_menu(ctx)
+            continue
+        if choice == "6":
+            _interactive_provider_menu(ctx)
+            continue
+        if choice == "4":
+            _interactive_downloaded_books(ctx)
+            continue
+        if choice in {"2", "3"}:
+            _interactive_search(ctx, browse=choice == "3")
             continue
         try:
             with _open_service(ctx) as service:
-                if choice == "3":
-                    _render_rows(
-                        service.downloaded_books(), "No locally downloaded books."
-                    )
-                elif choice == "4":
+                if choice == "5":
                     _render_rows(
                         service.audiobooks(), "No audiobook editions are recorded."
                     )
-                elif choice == "5":
-                    for status in service.provider_statuses():
-                        typer.echo(
-                            f"{status.provider_id}: "
-                            f"{sanitize_description(status.display_name)} "
-                            f"({'enabled' if status.enabled else 'disabled'})"
-                        )
-                elif choice == "6":
+                elif choice == "7":
                     current = service.settings()
                     typer.echo(json.dumps(current, ensure_ascii=False, indent=2))
                 else:
                     typer.echo("Choose a displayed number.", err=True)
         except (ProviderError, ValueError) as exc:
             typer.echo(str(exc), err=True)
-        if choice not in {"1", "2"}:
-            try:
-                typer.prompt("Press Enter to return to the menu", default="")
-            except (Abort, EOFError):
-                return
+        try:
+            typer.prompt("Press Enter to return to the menu", default="")
+        except (Abort, EOFError, KeyboardInterrupt):
+            return
 
 
 def _interactive_search(ctx: typer.Context, *, browse: bool) -> None:
@@ -811,19 +1207,52 @@ def _interactive_search(ctx: typer.Context, *, browse: bool) -> None:
         provider_id = (
             typer.prompt("Provider ID (blank for all)", default="").strip() or None
         )
+        request = SearchRequest(
+            query=query,
+            provider_id=provider_id,
+            sort_by="title" if browse else "relevance",
+            limit=20,
+        )
+        with _open_service(ctx) as service:
+            catalogue_status = service.catalogue_status()
+            page = service.search(request)
+        first_run_sync = False
+        if not catalogue_status.initialized:
+            with _open_service(ctx) as service:
+                enabled_providers = [
+                    status for status in service.provider_statuses() if status.enabled
+                ]
+            if not enabled_providers:
+                typer.echo(
+                    "Local catalogue metadata is unavailable and no providers are "
+                    "enabled. Manage providers in Providers."
+                )
+                return
+            if not typer.confirm(
+                "Local catalogue metadata is unavailable. "
+                "Sync enabled providers now?",
+                default=False,
+            ):
+                typer.echo(
+                    "Local metadata is unavailable. Synchronization was not started."
+                )
+                return
+            sync_succeeded = _run_interactive_sync(ctx)
+            first_run_sync = True
+            with _open_service(ctx) as service:
+                catalogue_status = service.catalogue_status()
+                page = service.search(request)
+            if not sync_succeeded:
+                typer.echo("Synchronization did not complete successfully.", err=True)
         offset = 0
         while True:
-            with _open_service(ctx) as service:
-                page = service.search(
-                    SearchRequest(
-                        query=query,
-                        provider_id=provider_id,
-                        sort_by="title" if browse else "relevance",
-                        limit=20,
-                        offset=offset,
-                    )
-                )
             _render_page(page)
+            if first_run_sync and catalogue_status.book_count == 0:
+                typer.echo(
+                    "No books are available in the local catalogue "
+                    "after synchronization."
+                )
+                return
             if not page.items:
                 return
             choice = typer.prompt(
@@ -835,6 +1264,15 @@ def _interactive_search(ctx: typer.Context, *, browse: bool) -> None:
             if choice == "n":
                 if page.has_more:
                     offset += page.limit
+                    request = SearchRequest(
+                        query=query,
+                        provider_id=provider_id,
+                        sort_by="title" if browse else "relevance",
+                        limit=20,
+                        offset=offset,
+                    )
+                    with _open_service(ctx) as service:
+                        page = service.search(request)
                 continue
             try:
                 index = int(choice) - 1
@@ -857,11 +1295,10 @@ def _interactive_search(ctx: typer.Context, *, browse: bool) -> None:
             action = typer.prompt("Enter d to download, or b to return", default="b")
             if action.strip().casefold() == "d":
                 _interactive_download(ctx, selected.book_id)
-    except (Abort, EOFError):
+    except (Abort, EOFError, KeyboardInterrupt):
         return
     except (ProviderError, ValueError) as exc:
         typer.echo(str(exc), err=True)
-
 
 def _interactive_download(ctx: typer.Context, book_id: str) -> None:
     try:

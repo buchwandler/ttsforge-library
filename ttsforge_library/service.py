@@ -36,6 +36,12 @@ _BUILTIN_NAMES = {
 
 
 @dataclass(frozen=True, slots=True)
+class CatalogueStatus:
+    initialized: bool
+    book_count: int
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderStatus:
     provider_id: str
     display_name: str
@@ -212,7 +218,9 @@ class LibraryService:
             if status.provider_id == provider_id
         )
 
-    def remove_provider(self, provider_id: str) -> bool:
+    def set_provider_enabled(self, provider_id: str, enabled: bool) -> bool:
+        if type(enabled) is not bool:
+            raise ValueError("enabled must be a boolean.")
         status = next(
             (
                 item
@@ -223,20 +231,60 @@ class LibraryService:
         )
         if status is None:
             return False
+        if (
+            enabled
+            and status.kind == "builtin"
+            and provider_id not in _BUILTIN_NAMES
+            and provider_id not in self.providers
+        ):
+            raise ValueError(
+                f"Provider {provider_id!r} cannot be managed by this library."
+            )
+        if enabled and status.kind == "opds" and status.base_url is None:
+            raise ValueError(f"Provider {provider_id!r} has no configured OPDS URL.")
         with self.database.transaction(immediate=True) as connection:
             connection.execute(
                 """INSERT INTO providers(
                        provider_id, display_name, base_url, enabled, sync_status
-                   ) VALUES (?, ?, ?, 0, 'never')
-                   ON CONFLICT(provider_id) DO UPDATE SET enabled = 0""",
-                (status.provider_id, status.display_name, status.base_url),
+                   ) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(provider_id) DO UPDATE SET enabled = excluded.enabled""",
+                (
+                    status.provider_id,
+                    status.display_name,
+                    status.base_url,
+                    int(enabled),
+                    status.sync_status,
+                ),
             )
         provider = self.providers.pop(provider_id, None)
         if provider is not None:
             close = getattr(provider, "close", None)
             if callable(close):
                 close()
+        if enabled:
+            if provider_id == "gutenberg":
+                self.providers[provider_id] = GutenbergProvider(
+                    timeout_seconds=self.config.network.timeout_seconds
+                )
+            elif provider_id == "standardebooks":
+                self.providers[provider_id] = StandardEbooksProvider(
+                    timeout_seconds=self.config.network.timeout_seconds
+                )
+            elif status.kind == "opds" and status.base_url is not None:
+                self.providers[provider_id] = OPDSProvider(
+                    status.base_url,
+                    provider_id=provider_id,
+                    display_name=status.display_name,
+                    version=OPDSVersion(status.version or OPDSVersion.V2_0.value),
+                    allow_local_http=status.allow_http,
+                    timeout_seconds=self.config.network.timeout_seconds,
+                )
+            else:
+                raise ValueError(f"Provider {provider_id!r} cannot be enabled.")
         return True
+
+    def remove_provider(self, provider_id: str) -> bool:
+        return self.set_provider_enabled(provider_id, False)
 
     def sync_provider(self, provider_id: str, *, force: bool = False) -> SyncResult:
         provider = self.providers.get(provider_id)
@@ -286,6 +334,22 @@ class LibraryService:
 
     def search(self, request: SearchRequest) -> SearchPage:
         return self.searcher.search(request)
+
+
+    def catalogue_status(self) -> CatalogueStatus:
+        """Report visible books and provider-sync initialization state."""
+        with self.database.connection() as connection:
+            row = connection.execute(
+                """SELECT COUNT(*) AS book_count,
+                          EXISTS(
+                              SELECT 1 FROM sync_runs
+                              WHERE status IN ('success', 'partial')
+                          ) AS has_successful_sync
+                   FROM books WHERE in_catalogue = 1"""
+            ).fetchone()
+        book_count = int(row["book_count"])
+        initialized = book_count > 0 or bool(row["has_successful_sync"])
+        return CatalogueStatus(initialized=initialized, book_count=book_count)
 
     def get_book(self, book_id: str) -> BookRecord:
         provider_id, separator, external_id = book_id.partition(":")
